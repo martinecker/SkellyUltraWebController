@@ -230,6 +230,23 @@ export class FileManager {
 	 * @param {number|null} override - Optional override chunk size from user
 	 * @returns {number} Safe chunk size in bytes
 	 */
+	/**
+	 * The chunk size the MTU allows (a whole C1 frame fills one write, like
+	 * the app's), capped at the tested maximum; the default if the MTU is
+	 * unknown. Doesn't log, so the UI can show it.
+	 * @returns {number} Chunk size in bytes
+	 */
+	autoChunkSize() {
+		const mtu = this.connection.getMtuSize();
+		if (typeof mtu === "number" && mtu > 0) {
+			return Math.min(
+				mtu - TRANSFER_CONFIG.CHUNK_OVERHEAD,
+				TRANSFER_CONFIG.MAX_CHUNK_SIZE,
+			);
+		}
+		return TRANSFER_CONFIG.DEFAULT_CHUNK_SIZE;
+	}
+
 	getChunkSize(override = null) {
 		// If user has specified an override, use it
 		if (
@@ -245,28 +262,15 @@ export class FileManager {
 			return override;
 		}
 
-		// Try to get MTU from the BLE manager
+		const chunkSize = this.autoChunkSize();
 		const mtu = this.connection.getMtuSize();
-
-		if (mtu !== null && typeof mtu === "number" && mtu > 0) {
-			// A whole C1 frame fills one write (MTU - 3 bytes), like the app's.
-			// A bigger frame doesn't fit and gets lost.
-			const safeSize = mtu - TRANSFER_CONFIG.CHUNK_OVERHEAD;
-			// Cap at tested maximum
-			const chunkSize = Math.min(safeSize, TRANSFER_CONFIG.MAX_CHUNK_SIZE);
-			this.log(
-				`Using MTU-based chunk size: ${chunkSize} bytes (MTU=${mtu})`,
-				LOG_CLASSES.INFO,
-			);
-			return chunkSize;
-		}
-
-		// MTU not available, use conservative default
 		this.log(
-			`Using default chunk size: ${TRANSFER_CONFIG.DEFAULT_CHUNK_SIZE} bytes (MTU unknown)`,
+			mtu > 0
+				? `Using MTU-based chunk size: ${chunkSize} bytes (MTU=${mtu})`
+				: `Using default chunk size: ${chunkSize} bytes (MTU unknown)`,
 			LOG_CLASSES.INFO,
 		);
-		return TRANSFER_CONFIG.DEFAULT_CHUNK_SIZE;
+		return chunkSize;
 	}
 
 	/**

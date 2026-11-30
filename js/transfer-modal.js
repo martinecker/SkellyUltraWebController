@@ -56,6 +56,7 @@ export class TransferModalManager {
 
 		this.elevenLabs = new ElevenLabsClient();
 		this.elCache = { key: null, bytes: null };
+		this.voiceListRequest = 0; // Latest ElevenLabs voice list request (fetchElevenLabsVoices)
 		this.elPreviewAudio = null;
 		this._mode = null;
 		this._lockedFilename = "";
@@ -226,9 +227,6 @@ export class TransferModalManager {
 			localStorage.getItem(STORAGE_KEYS.ELEVENLABS_API_KEY) || "";
 		const savedModel =
 			localStorage.getItem(STORAGE_KEYS.ELEVENLABS_MODEL) || "";
-		const savedVoice =
-			localStorage.getItem(STORAGE_KEYS.ELEVENLABS_VOICE) || "";
-
 		if (savedKey) apiKeyInput.value = savedKey;
 		if (savedModel && modelSelect) modelSelect.value = savedModel;
 
@@ -253,6 +251,7 @@ export class TransferModalManager {
 				voiceSelect.disabled = true;
 			}
 			if (voiceStatus) voiceStatus.textContent = "";
+			this.voiceListRequest += 1; // A list still loading for the old key is dropped
 			invalidateCache();
 		});
 
@@ -260,10 +259,7 @@ export class TransferModalManager {
 		let debounceTimer = null;
 		const triggerFetch = () => {
 			clearTimeout(debounceTimer);
-			debounceTimer = setTimeout(
-				() => this.fetchElevenLabsVoices(savedVoice),
-				600,
-			);
+			debounceTimer = setTimeout(() => this.fetchElevenLabsVoices(), 600);
 		};
 
 		apiKeyInput.addEventListener("input", () => {
@@ -294,7 +290,7 @@ export class TransferModalManager {
 
 		// Fetch on load if key is already saved
 		if (savedKey) {
-			this.fetchElevenLabsVoices(savedVoice);
+			this.fetchElevenLabsVoices();
 		}
 	}
 
@@ -417,7 +413,7 @@ export class TransferModalManager {
 	 * Fetch voice list from ElevenLabs and populate the dropdown
 	 * @param {string} restoreVoiceId - Voice ID to re-select after populating
 	 */
-	async fetchElevenLabsVoices(restoreVoiceId = "") {
+	async fetchElevenLabsVoices() {
 		const apiKeyInput = $("#elApiKey");
 		const voiceSelect = $("#elVoice");
 		const voiceStatus = $("#elVoiceStatus");
@@ -427,8 +423,15 @@ export class TransferModalManager {
 
 		if (voiceStatus) voiceStatus.textContent = "(loading…)";
 
+		// Only the latest request fills the list: the reply for a key typed
+		// earlier can arrive after the one for the current key
+		this.voiceListRequest += 1;
+		const request = this.voiceListRequest;
+		const current = () => request === this.voiceListRequest;
+
 		try {
 			const voices = await this.elevenLabs.fetchVoices(apiKey);
+			if (!current()) return;
 
 			voiceSelect.innerHTML = "";
 			if (voices.length === 0) {
@@ -443,11 +446,9 @@ export class TransferModalManager {
 				}
 				voiceSelect.disabled = false;
 
-				// Restore previously selected voice if still available
+				// Select the voice picked last, if this key has it
 				const toRestore =
-					restoreVoiceId ||
-					localStorage.getItem(STORAGE_KEYS.ELEVENLABS_VOICE) ||
-					"";
+					localStorage.getItem(STORAGE_KEYS.ELEVENLABS_VOICE) || "";
 				if (
 					toRestore &&
 					voiceSelect.querySelector(`option[value="${CSS.escape(toRestore)}"]`)
@@ -458,6 +459,7 @@ export class TransferModalManager {
 
 			if (voiceStatus) voiceStatus.textContent = `(${voices.length} voices)`;
 		} catch (error) {
+			if (!current()) return;
 			if (voiceStatus) voiceStatus.textContent = "(error)";
 			this.log(
 				`ElevenLabs voice fetch failed: ${error.message}`,
@@ -519,24 +521,28 @@ export class TransferModalManager {
 		// Load saved preferences from localStorage
 		const savedOverride =
 			localStorage.getItem(STORAGE_KEYS.CHUNK_OVERRIDE) === "true";
-		const savedChunkSize = parseInt(
-			localStorage.getItem(STORAGE_KEYS.CHUNK_SIZE),
-			10,
-		);
+		// The size the user last set, if it is in range; read when needed, since
+		// the slider saves it
+		const savedChunkSize = () => {
+			const size = parseInt(localStorage.getItem(STORAGE_KEYS.CHUNK_SIZE), 10);
+			return size >= TRANSFER_CONFIG.MIN_CHUNK_SIZE &&
+				size <= TRANSFER_CONFIG.MAX_CHUNK_SIZE
+				? size
+				: null;
+		};
+		const showChunkSize = (size) => {
+			if (!chunkSizeSlider || !chunkSizeValue) return;
+			chunkSizeSlider.value = size;
+			chunkSizeValue.textContent = size;
+		};
 
-		// Initialize slider with saved or auto-determined chunk size
-		if (chunkSizeSlider && chunkSizeValue) {
+		// The saved size, else what the MTU allows (the default before a
+		// connect)
+		if (chunkSizeSlider) {
 			chunkSizeSlider.min = TRANSFER_CONFIG.MIN_CHUNK_SIZE;
 			chunkSizeSlider.max = TRANSFER_CONFIG.MAX_CHUNK_SIZE;
-			const autoChunkSize = this.fileManager.getChunkSize();
-			const initialSize =
-				savedChunkSize >= TRANSFER_CONFIG.MIN_CHUNK_SIZE &&
-				savedChunkSize <= TRANSFER_CONFIG.MAX_CHUNK_SIZE
-					? savedChunkSize
-					: autoChunkSize;
-			chunkSizeSlider.value = initialSize;
-			chunkSizeValue.textContent = initialSize;
 		}
+		showChunkSize(savedChunkSize() ?? this.fileManager.autoChunkSize());
 
 		// Restore checkbox state and visibility
 		if (chkChunkOverride) {
@@ -556,16 +562,10 @@ export class TransferModalManager {
 				e.target.checked.toString(),
 			);
 
-			// If enabling override, update slider to current auto value (if not previously saved)
-			if (
-				e.target.checked &&
-				chunkSizeSlider &&
-				chunkSizeValue &&
-				!savedChunkSize
-			) {
-				const autoChunkSize = this.fileManager.getChunkSize();
-				chunkSizeSlider.value = autoChunkSize;
-				chunkSizeValue.textContent = autoChunkSize;
+			// Turning the override on without a saved size starts from what
+			// the MTU allows now
+			if (e.target.checked && savedChunkSize() === null) {
+				showChunkSize(this.fileManager.autoChunkSize());
 			}
 		});
 
@@ -742,6 +742,20 @@ export class TransferModalManager {
 			return false;
 		}
 
+		// Replacing keeps the file's name, so converted (MP3) data would end up
+		// under another extension
+		if (
+			this._mode === "replace" &&
+			$("#chkConvert")?.checked &&
+			!/\.mp3$/i.test(this._lockedFilename || "")
+		) {
+			this.log(
+				`Can't convert when replacing "${this._lockedFilename}": the converted file is MP3 but would keep this name. Turn Convert off, or delete the file and upload it as .mp3.`,
+				LOG_CLASSES.WARNING,
+			);
+			return false;
+		}
+
 		const source = $("#sourceSelect")?.value || "local";
 
 		let fileBytes;
@@ -776,7 +790,16 @@ export class TransferModalManager {
 				const kbps = this.mp3Kbps();
 				this.log(`Converting ElevenLabs audio to MP3 mono (${kbps} kbps)…`);
 				const file = new File([rawMp3], rawName, { type: "audio/mpeg" });
-				const result = await this.audioConverter.convertToDeviceMp3(file, kbps);
+				let result;
+				try {
+					result = await this.audioConverter.convertToDeviceMp3(file, kbps);
+				} catch (error) {
+					this.log(
+						`Convert error: ${error.message}. Nothing was uploaded.`,
+						LOG_CLASSES.WARNING,
+					);
+					return false;
+				}
 				fileBytes = result.u8;
 				fileName = result.name;
 				this.log(
@@ -824,14 +847,12 @@ export class TransferModalManager {
 					fileName = pickerData.file?.name || pickerData.fileName;
 				}
 			} catch (error) {
+				// Rather than upload something the device may not play
 				this.log(
-					`Convert error: ${error.message} — sending original file`,
+					`Convert error: ${error.message}. Nothing was uploaded; turn Convert off to send the file as it is.`,
 					LOG_CLASSES.WARNING,
 				);
-				if (pickerData.originalBytes) {
-					fileBytes = pickerData.originalBytes;
-					fileName = pickerData.file?.name || pickerData.fileName;
-				}
+				return false;
 			}
 		}
 
