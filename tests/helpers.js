@@ -84,12 +84,13 @@ export function liveStatus({
 
 /**
  * A fake device connection. It records each frame sent (`frames`, full hex)
- * and its command tag (`sent`), answers a command from `replies` (tag ->
- * reply hex, delivered on the next turn), and throws on sends of a tag in
- * `failTags`. Commands without a reply get none: waitForResponse times out
- * after its timeout (use mock.timers to skip it).
+ * and its command tag (`sent`), answers a command from `replies`, and throws
+ * on sends of a tag in `failTags`. A reply is the reply hex, a list of them,
+ * or a function of the frame sent that returns either (or null: no reply);
+ * replies arrive on the next turn. Commands without a reply get none:
+ * waitForResponse times out after its timeout (use mock.timers to skip it).
  * @param {object} [options]
- * @param {Object<string, string>} [options.replies]
+ * @param {Object<string, string|string[]|Function>} [options.replies]
  * @param {string[]} [options.failTags]
  */
 export function fakeConnection({ replies = {}, failTags = [] } = {}) {
@@ -117,8 +118,13 @@ export function fakeConnection({ replies = {}, failTags = [] } = {}) {
 			}
 			this.sent.push(tag);
 			this.frames.push(hex);
-			const reply = replies[tag];
-			if (reply) setImmediate(() => notify(reply));
+			let reply = replies[tag] ?? null;
+			if (typeof reply === "function") reply = reply(hex);
+			if (reply === null) return;
+			const answers = Array.isArray(reply) ? reply : [reply];
+			setImmediate(() => {
+				for (const answer of answers) notify(answer);
+			});
 		},
 		waitForResponse(prefix, timeoutMs) {
 			return new Promise((resolve, reject) => {
@@ -143,7 +149,8 @@ export function fakeConnection({ replies = {}, failTags = [] } = {}) {
 
 /**
  * State (connected), a fake connection, a file manager and a parser wired
- * together; everything logged goes to `logs`.
+ * together (the parser sees what the device sends); everything logged goes
+ * to `logs`.
  * @param {object} [options] - fakeConnection options
  */
 export function setup(options) {
@@ -154,5 +161,6 @@ export function setup(options) {
 	const log = (message) => logs.push(message);
 	const fileManager = new FileManager(connection, state, log);
 	const parser = new ProtocolParser(state, fileManager, log);
+	connection.onNotification((hex) => parser.parse(hex));
 	return { state, connection, fileManager, parser, logs };
 }

@@ -6,7 +6,7 @@ import { mock, test } from "node:test";
 import { COMMANDS, TRANSFER_CONFIG } from "../js/constants.js";
 import { LossTracker } from "../js/file-manager.js";
 import { intToHex } from "../js/protocol.js";
-import { settle, setup } from "./helpers.js";
+import { fileInfo, frame, settle, setup } from "./helpers.js";
 
 test("a second upload is refused while one runs", async () => {
 	mock.timers.enable({ apis: ["setTimeout", "Date"] });
@@ -57,10 +57,19 @@ const UPLOAD_OK = {
 };
 
 // Run an upload to its end with mocked time
-async function upload(state, fileManager, name, stepMs = 100) {
+async function upload(
+	state,
+	fileManager,
+	{
+		name = "a.mp3",
+		bytes = Uint8Array.of(1, 2, 3),
+		chunkSize = null,
+		stepMs = 100,
+	} = {},
+) {
 	mock.timers.enable({ apis: ["setTimeout", "Date"] });
 	try {
-		const result = fileManager.sendFile(Uint8Array.of(1, 2, 3), name);
+		const result = fileManager.sendFile(bytes, name, chunkSize);
 		result.catch(() => {});
 		await settle();
 		while (state.transfer.inProgress) {
@@ -73,6 +82,33 @@ async function upload(state, fileManager, name, stepMs = 100) {
 	}
 }
 
+/** n bytes of file data: 0, 1, 2, ... */
+const fileBytes = (n) => Uint8Array.from({ length: n }, (_, i) => i % 256);
+
+/** A C1 frame's chunk index and data size (AA C1, index u16, data, CRC) */
+const chunkOf = (hex) => ({
+	index: parseInt(hex.slice(4, 8), 16),
+	size: (hex.length - 10) / 2,
+});
+
+/** The chunk indexes sent, in order */
+const chunkIndexes = (connection) =>
+	connection.frames
+		.filter((hex) => hex.startsWith(COMMANDS.SEND_DATA_CHUNK))
+		.map((hex) => chunkOf(hex).index);
+
+/** The chunk count of each C0 sent (AA C0, size u32, chunks u16, ...) */
+const startChunkCounts = (connection) =>
+	connection.frames
+		.filter((hex) => hex.startsWith(COMMANDS.START_SEND_DATA))
+		.map((hex) => parseInt(hex.slice(12, 16), 16));
+
+const count = (connection, tag) =>
+	connection.sent.filter((sent) => sent === tag).length;
+
+/** A loss report (BBC1 lost = 1) for a chunk */
+const lossReport = (index) => frame("BBC1", `01${intToHex(index, 2)}`);
+
 test("an overwrite whose settings can't be restored still succeeds", async () => {
 	const { state, connection, fileManager, logs } = setup({
 		replies: UPLOAD_OK,
@@ -80,7 +116,7 @@ test("an overwrite whose settings can't be restored still succeeds", async () =>
 	});
 	state.setFile(1, { serial: 1, cluster: 1000, name: "a.mp3", action: 255 });
 
-	await upload(state, fileManager, "a.mp3");
+	await upload(state, fileManager);
 
 	assert.ok(logs.some((m) => m.includes("Failed to restore")));
 	assert.ok(connection.sent.includes(COMMANDS.CONFIRM_FILE));
@@ -93,7 +129,7 @@ test("no answer to C2 closes the upload with C4", async () => {
 	const { state, connection, fileManager } = setup({ replies });
 
 	await assert.rejects(
-		upload(state, fileManager, "a.mp3", 1000),
+		upload(state, fileManager, { stepMs: 1000 }),
 		/Timeout waiting for transfer end/,
 	);
 	const c4 = connection.sent.filter((tag) => tag === COMMANDS.CANCEL_SEND);
@@ -106,7 +142,7 @@ test("a failed C3 closes the upload with C4", async () => {
 	const { state, connection, fileManager } = setup({ replies });
 
 	await assert.rejects(
-		upload(state, fileManager, "a.mp3"),
+		upload(state, fileManager),
 		/Device failed to confirm transfer/,
 	);
 	assert.equal(connection.sent.at(-1), COMMANDS.CANCEL_SEND);
@@ -117,10 +153,324 @@ test("a refused C0 sends no C4", async () => {
 	const { state, connection, fileManager } = setup({ replies });
 
 	await assert.rejects(
-		upload(state, fileManager, "a.mp3"),
+		upload(state, fileManager),
 		/Device rejected transfer start/,
 	);
 	assert.ok(!connection.sent.includes(COMMANDS.CANCEL_SEND));
+});
+
+test("an upload sends C0, every chunk once, C2, C3, then refreshes", async () => {
+	const { state, connection, fileManager } = setup({ replies: UPLOAD_OK });
+	const bytes = fileBytes(40);
+
+	await upload(state, fileManager, { bytes, chunkSize: 15 });
+
+	const c0 = connection.frames.find((hex) =>
+		hex.startsWith(COMMANDS.START_SEND_DATA),
+	);
+	assert.equal(c0.slice(4, 12), intToHex(40, 4), "file size");
+	assert.deepEqual(startChunkCounts(connection), [3]);
+	const chunks = connection.frames
+		.filter((hex) => hex.startsWith(COMMANDS.SEND_DATA_CHUNK))
+		.map(chunkOf);
+	assert.deepEqual(chunks, [
+		{ index: 0, size: 15 },
+		{ index: 1, size: 15 },
+		{ index: 2, size: 10 },
+	]);
+	// The data of the last chunk: bytes 30-39
+	const last = connection.frames.findLast((hex) =>
+		hex.startsWith(COMMANDS.SEND_DATA_CHUNK),
+	);
+	assert.equal(
+		last.slice(8, -2),
+		Buffer.from(bytes.subarray(30)).toString("hex").toUpperCase(),
+	);
+
+	const at = (tag) => connection.sent.indexOf(tag);
+	assert.ok(at(COMMANDS.QUERY_CAPACITY) < at(COMMANDS.START_SEND_DATA));
+	assert.ok(at(COMMANDS.SEND_DATA_CHUNK) > at(COMMANDS.START_SEND_DATA));
+	assert.ok(
+		at(COMMANDS.END_SEND_DATA) >
+			connection.sent.lastIndexOf(COMMANDS.SEND_DATA_CHUNK),
+	);
+	assert.ok(at(COMMANDS.CONFIRM_FILE) > at(COMMANDS.END_SEND_DATA));
+	assert.ok(at(COMMANDS.QUERY_FILE_LIST) > at(COMMANDS.CONFIRM_FILE));
+	assert.equal(count(connection, COMMANDS.CANCEL_SEND), 0);
+});
+
+test("a file needing all the free space or more is refused", async () => {
+	const replies = {
+		...UPLOAD_OK,
+		[COMMANDS.QUERY_CAPACITY]: `BBD2${intToHex(2, 4)}`,
+	};
+	const { state, connection, fileManager } = setup({ replies });
+
+	// 1001 bytes need 2 KB (rounded up, KB = 1000 bytes)
+	await assert.rejects(
+		upload(state, fileManager, { bytes: fileBytes(1001) }),
+		/Not enough space on the device/,
+	);
+	assert.equal(count(connection, COMMANDS.START_SEND_DATA), 0);
+
+	// 1000 bytes need 1 KB
+	await upload(state, fileManager, { bytes: fileBytes(1000) });
+	assert.equal(count(connection, COMMANDS.CONFIRM_FILE), 1);
+});
+
+test("without an answer about the free space the upload goes ahead", async () => {
+	const replies = { ...UPLOAD_OK };
+	delete replies[COMMANDS.QUERY_CAPACITY];
+	const { state, connection, fileManager } = setup({ replies });
+
+	await upload(state, fileManager);
+	assert.equal(count(connection, COMMANDS.CONFIRM_FILE), 1);
+});
+
+test("after a loss report the upload pauses and resends from that chunk", async () => {
+	const sentAt = [];
+	let reported = false;
+	const { state, connection, fileManager } = setup({
+		replies: {
+			...UPLOAD_OK,
+			[COMMANDS.SEND_DATA_CHUNK]: (hex) => {
+				sentAt.push(Date.now());
+				if (chunkOf(hex).index !== 2 || reported) return null;
+				reported = true;
+				// More repeats than MAX_LOSSES at once: they count as one
+				return Array(TRANSFER_CONFIG.MAX_LOSSES + 1).fill(lossReport(1));
+			},
+		},
+	});
+
+	await upload(state, fileManager, { bytes: fileBytes(75), chunkSize: 15 });
+
+	// The report arrives while chunk 3 goes out
+	assert.deepEqual(chunkIndexes(connection), [0, 1, 2, 3, 1, 2, 3, 4]);
+	const pause = TRANSFER_CONFIG.LOSS_WAIT_MS + TRANSFER_CONFIG.RESUME_WAIT_MS;
+	assert.ok(sentAt[4] - sentAt[3] >= pause, "waits before resending");
+	assert.equal(count(connection, COMMANDS.START_SEND_DATA), 1, "no restart");
+	assert.equal(count(connection, COMMANDS.CANCEL_SEND), 0);
+	assert.equal(count(connection, COMMANDS.CONFIRM_FILE), 1);
+});
+
+test("a failed BBC2 resends everything without a loss report, then C2 again", async () => {
+	let ends = 0;
+	const { state, connection, fileManager } = setup({
+		replies: {
+			...UPLOAD_OK,
+			[COMMANDS.END_SEND_DATA]: () => (++ends === 1 ? "BBC201" : "BBC200"),
+		},
+	});
+
+	await upload(state, fileManager, { bytes: fileBytes(45), chunkSize: 15 });
+
+	assert.deepEqual(chunkIndexes(connection), [0, 1, 2, 0, 1, 2]);
+	assert.equal(count(connection, COMMANDS.END_SEND_DATA), 2);
+	assert.equal(count(connection, COMMANDS.CONFIRM_FILE), 1);
+});
+
+test("a failed BBC2 resends from the last lost chunk", async () => {
+	let ends = 0;
+	let reported = false;
+	const { state, connection, fileManager } = setup({
+		replies: {
+			...UPLOAD_OK,
+			[COMMANDS.SEND_DATA_CHUNK]: (hex) => {
+				if (chunkOf(hex).index !== 1 || reported) return null;
+				reported = true;
+				return lossReport(1);
+			},
+			[COMMANDS.END_SEND_DATA]: () => (++ends === 1 ? "BBC201" : "BBC200"),
+		},
+	});
+
+	await upload(state, fileManager, { bytes: fileBytes(45), chunkSize: 15 });
+
+	// Lost 1 (reported while 2 goes out), resent from 1; C2 failed: from 1
+	assert.deepEqual(chunkIndexes(connection), [0, 1, 2, 1, 2, 1, 2]);
+	assert.equal(count(connection, COMMANDS.CONFIRM_FILE), 1);
+});
+
+test("3 failed BBC2s fail the attempt; after 3 attempts the upload fails with C4", async () => {
+	const { state, connection, fileManager } = setup({
+		replies: { ...UPLOAD_OK, [COMMANDS.END_SEND_DATA]: "BBC201" },
+	});
+
+	await assert.rejects(
+		upload(state, fileManager, { bytes: fileBytes(60), chunkSize: 60 }),
+		/Transfer failed after 3 attempts/,
+	);
+
+	// Each attempt with half the chunk size: 60, 30, 15 bytes
+	assert.deepEqual(startChunkCounts(connection), [1, 2, 4]);
+	assert.equal(
+		count(connection, COMMANDS.END_SEND_DATA),
+		3 * TRANSFER_CONFIG.MAX_FAILED_ENDS,
+	);
+	// One C4 after each failed attempt, and nothing after the last
+	assert.equal(count(connection, COMMANDS.CANCEL_SEND), 3);
+	assert.equal(connection.sent.at(-1), COMMANDS.CANCEL_SEND);
+	assert.equal(count(connection, COMMANDS.CONFIRM_FILE), 0);
+});
+
+test("more than MAX_LOSSES losses start over with half-size chunks", async () => {
+	let attempt = 0;
+	const { state, connection, fileManager } = setup({
+		replies: {
+			...UPLOAD_OK,
+			[COMMANDS.START_SEND_DATA]: () => {
+				attempt += 1;
+				return UPLOAD_OK[COMMANDS.START_SEND_DATA];
+			},
+			// The first attempt loses every chunk
+			[COMMANDS.SEND_DATA_CHUNK]: (hex) =>
+				attempt === 1 ? lossReport(chunkOf(hex).index) : null,
+		},
+	});
+
+	await upload(state, fileManager, { bytes: fileBytes(300), chunkSize: 30 });
+
+	assert.deepEqual(startChunkCounts(connection), [10, 20]);
+	const c4 = connection.sent.indexOf(COMMANDS.CANCEL_SEND);
+	const secondC0 = connection.sent.lastIndexOf(COMMANDS.START_SEND_DATA);
+	assert.ok(c4 >= 0 && c4 < secondC0, "C4 before starting over");
+	assert.equal(count(connection, COMMANDS.CANCEL_SEND), 1);
+	assert.equal(
+		count(connection, COMMANDS.END_SEND_DATA),
+		1,
+		"only C2 of the second attempt",
+	);
+	// The second attempt sends each of its 15-byte chunks once
+	const second = connection.frames
+		.slice(
+			connection.frames.findLastIndex((hex) =>
+				hex.startsWith(COMMANDS.START_SEND_DATA),
+			),
+		)
+		.filter((hex) => hex.startsWith(COMMANDS.SEND_DATA_CHUNK))
+		.map(chunkOf);
+	assert.deepEqual(
+		second,
+		Array.from({ length: 20 }, (_, index) => ({ index, size: 15 })),
+	);
+	assert.equal(count(connection, COMMANDS.CONFIRM_FILE), 1);
+});
+
+test("an upload resumes where BBC0 says the device has data up to", async () => {
+	const { state, connection, fileManager } = setup({
+		replies: {
+			...UPLOAD_OK,
+			[COMMANDS.START_SEND_DATA]: `BBC000${intToHex(30, 4)}`,
+		},
+	});
+
+	await upload(state, fileManager, { bytes: fileBytes(75), chunkSize: 15 });
+
+	assert.deepEqual(chunkIndexes(connection), [2, 3, 4]);
+});
+
+test("cancel stops the upload and sends C4 once", async () => {
+	let fileManager;
+	const setupResult = setup({
+		replies: {
+			...UPLOAD_OK,
+			[COMMANDS.SEND_DATA_CHUNK]: (hex) => {
+				if (chunkOf(hex).index === 1) {
+					setImmediate(() => fileManager.cancelTransfer());
+				}
+				return null;
+			},
+		},
+	});
+	fileManager = setupResult.fileManager;
+	const { state, connection } = setupResult;
+
+	await assert.rejects(
+		upload(state, fileManager, { bytes: fileBytes(75), chunkSize: 15 }),
+		/Transfer cancelled/,
+	);
+	// Cancelled while chunk 2 goes out: chunks 3 and 4 never do
+	assert.deepEqual(chunkIndexes(connection), [0, 1, 2]);
+	assert.equal(count(connection, COMMANDS.CANCEL_SEND), 1);
+	assert.equal(count(connection, COMMANDS.END_SEND_DATA), 0);
+	assert.equal(count(connection, COMMANDS.CONFIRM_FILE), 0);
+});
+
+test("an overwrite restores the file's settings and warns when they didn't stick", async () => {
+	const { state, connection, fileManager, logs } = setup({
+		replies: {
+			...UPLOAD_OK,
+			// After the upload the device lists the file with movement 2
+			[COMMANDS.QUERY_FILE_LIST]: fileInfo({
+				serial: 1,
+				total: 1,
+				name: "a.mp3",
+				cluster: 1000,
+				action: 2,
+			}),
+		},
+	});
+	state.setFile(1, { serial: 1, cluster: 1000, name: "a.mp3", action: 255 });
+
+	await upload(state, fileManager);
+
+	// No play order read for an overwrite
+	const c3 = connection.sent.indexOf(COMMANDS.CONFIRM_FILE);
+	assert.ok(!connection.sent.slice(0, c3).includes(COMMANDS.QUERY_FILE_ORDER));
+	// The movement is sent again for the file's cluster after C3
+	const restore = connection.frames.find((hex) =>
+		hex.startsWith(COMMANDS.SET_MOVEMENT_ACTION),
+	);
+	assert.ok(restore, "movement restored");
+	assert.ok(
+		connection.frames.indexOf(restore) >
+			connection.sent.indexOf(COMMANDS.CONFIRM_FILE),
+	);
+	assert.ok(restore.includes(intToHex(1000, 4)), "for the file's cluster");
+	assert.ok(
+		logs.some(
+			(line) =>
+				line.includes("did not fully stick") &&
+				line.includes("movement (expected 255, got 2)"),
+		),
+	);
+});
+
+test("a new file is put first in the play order the device had", async () => {
+	let orderQueries = 0;
+	const { state, connection, fileManager } = setup({
+		replies: {
+			...UPLOAD_OK,
+			[COMMANDS.QUERY_FILE_ORDER]: () =>
+				++orderQueries === 1
+					? "BBD10200010002" // before: a, b
+					: "BBD103000200030003", // after: b, new, new (the device's mistake)
+			[COMMANDS.QUERY_FILE_LIST]: [
+				fileInfo({ serial: 1, total: 3, name: "a.mp3" }),
+				fileInfo({ serial: 2, total: 3, name: "b.mp3" }),
+				fileInfo({ serial: 3, total: 3, name: "new.mp3" }),
+			],
+		},
+	});
+	state.setFile(1, { serial: 1, name: "a.mp3" });
+	state.setFile(2, { serial: 2, name: "b.mp3" });
+
+	await upload(state, fileManager, { name: "new.mp3" });
+
+	// C9: enabled count, position, serial
+	const c9 = connection.frames
+		.filter((hex) => hex.startsWith(COMMANDS.SET_FILE_ORDER))
+		.map((hex) => [
+			parseInt(hex.slice(4, 6), 16),
+			parseInt(hex.slice(6, 8), 16),
+			parseInt(hex.slice(8, 12), 16),
+		]);
+	assert.deepEqual(c9, [
+		[3, 1, 3],
+		[3, 2, 1],
+		[3, 3, 2],
+	]);
 });
 
 test("the play order is read from the device before a new upload", async () => {
