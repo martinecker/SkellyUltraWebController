@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-11-30T22:18:40.763211
+ * Generated: 2026-11-30T22:56:24.070471
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -2182,7 +2182,10 @@ class RestProxy {
 
 		// Notification handling
 		this.notificationHandlers = [];
-		this.pollingActive = false;
+		// Each polling loop runs for one generation; stopPolling() starts a new
+		// one, so a loop still waiting (on a fetch or its pause) from before
+		// exits instead of running alongside the next connection's
+		this.pollGeneration = 0;
 		this.nextSequence = 0;
 		// Sequence numbers already handled this session. Older REST proxy servers can send
 		// a buffered notification more than once.
@@ -2196,9 +2199,6 @@ class RestProxy {
 
 		// Keepalive
 		this.keepaliveInterval = null;
-
-		// Bind methods
-		this.pollNotifications = this.pollNotifications.bind(this);
 	}
 
 	/**
@@ -2487,18 +2487,16 @@ class RestProxy {
 	 * Start long-polling for notifications
 	 */
 	startPolling() {
-		if (this.pollingActive) return;
-
-		this.pollingActive = true;
+		this.stopPolling(); // Only one loop at a time
 		this.pollingErrorCount = 0; // Reset error count
-		this.pollNotifications();
+		this.pollNotifications(this.pollGeneration);
 	}
 
 	/**
-	 * Stop notification polling
+	 * Stop notification polling: the running loop ends at its next step
 	 */
 	stopPolling() {
-		this.pollingActive = false;
+		this.pollGeneration += 1;
 
 		if (this.pollingAbortController) {
 			this.pollingAbortController.abort();
@@ -2507,10 +2505,13 @@ class RestProxy {
 	}
 
 	/**
-	 * Long-poll for notifications
+	 * Long-poll for notifications until the generation changes or the
+	 * connection is gone
+	 * @param {number} generation - this.pollGeneration when the loop started
 	 */
-	async pollNotifications() {
-		while (this.pollingActive && this.isConnected()) {
+	async pollNotifications(generation) {
+		const current = () => generation === this.pollGeneration;
+		while (current() && this.isConnected()) {
 			try {
 				// Create abort controller for this request
 				this.pollingAbortController = new AbortController();
@@ -2520,11 +2521,13 @@ class RestProxy {
 				const response = await fetch(url, {
 					signal: this.pollingAbortController.signal,
 				});
+				if (!current()) return;
 
 				if (!response.ok) {
 					// Check if session expired
 					if (response.status === 400) {
 						const data = await response.json();
+						if (!current()) return;
 						if (data.error?.includes("session")) {
 							this.log("REST proxy session expired", LOG_CLASSES.WARNING);
 							this.handleDisconnect();
@@ -2535,6 +2538,7 @@ class RestProxy {
 				}
 
 				const data = await response.json();
+				if (!current()) return;
 
 				// Reset error count on successful poll
 				this.pollingErrorCount = 0;
@@ -2574,9 +2578,9 @@ class RestProxy {
 				// Small delay before next poll
 				await new Promise((resolve) => setTimeout(resolve, 100));
 			} catch (error) {
-				// Ignore abort errors (normal when stopping polling)
-				if (error.name === "AbortError") {
-					break;
+				// Stopped meanwhile (an abort, or a failure of the old request)
+				if (error.name === "AbortError" || !current()) {
+					return;
 				}
 
 				this.pollingErrorCount++;

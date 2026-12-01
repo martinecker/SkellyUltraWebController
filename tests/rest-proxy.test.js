@@ -1,4 +1,4 @@
-// RestProxy reply waiting. Run with `npm test`.
+// RestProxy: reply waiting and notification polling. Run with `npm test`.
 
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
@@ -21,4 +21,152 @@ test("waitForResponse without a timeout waits TIMEOUTS.ACK", async () => {
 	assert.equal(settled, false);
 	mock.timers.tick(1);
 	await assert.rejects(wait, /Timeout waiting for BBC0/);
+});
+
+// --- Polling, with fetch answered by a scripted REST server ---
+
+const settle = async () => {
+	for (let i = 0; i < 5; i++) {
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+};
+
+function reply(body, status = 200) {
+	return {
+		ok: status >= 200 && status < 300,
+		status,
+		statusText: status === 200 ? "OK" : "Error",
+		json: async () => body,
+		text: async () => JSON.stringify(body),
+	};
+}
+
+// polls: replies for /ble/notifications in turn; once they run out, a poll
+// waits (like a long poll with nothing new) until it is aborted
+function fakeServer(polls = []) {
+	const server = { connects: [], pollUrls: [], waitingPolls: 0 };
+	globalThis.fetch = async (url, options = {}) => {
+		const path = new URL(url).pathname;
+		if (path === "/ble/connect") {
+			server.connects.push(JSON.parse(options.body));
+			return reply({
+				success: true,
+				session_id: `s${server.connects.length}`,
+				address: "AA:BB:CC:DD:EE:FF",
+				name: "Skelly",
+				mtu: 247,
+			});
+		}
+		if (path === "/ble/notifications") {
+			server.pollUrls.push(url);
+			const next = polls.shift();
+			if (next) return next;
+			server.waitingPolls += 1;
+			return new Promise((_resolve, reject) => {
+				options.signal?.addEventListener("abort", () => {
+					server.waitingPolls -= 1;
+					const error = new Error("aborted");
+					error.name = "AbortError";
+					reject(error);
+				});
+			});
+		}
+		return reply({ success: true });
+	};
+	return server;
+}
+
+async function connectedProxy(polls) {
+	mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+	const server = fakeServer(polls);
+	const state = new StateManager();
+	const logs = [];
+	const proxy = new RestProxy(state, (line) => logs.push(line));
+	const received = [];
+	proxy.onNotification((hex) => received.push(hex));
+	await proxy.connect("http://proxy:8765");
+	await settle();
+	return { server, state, proxy, received, logs };
+}
+
+const notification = (sequence, data) => ({ sequence, data });
+
+test("each notification is handled once, polling from next_sequence", async () => {
+	const { server, received } = await connectedProxy([
+		reply({
+			notifications: [notification(1, "BBC000"), notification(2, "BBC100")],
+			next_sequence: 3,
+		}),
+		// An older server sends 2 again
+		reply({
+			notifications: [notification(2, "BBC100"), notification(3, "BBC200")],
+			next_sequence: 4,
+		}),
+	]);
+	mock.timers.tick(100);
+	await settle();
+	mock.timers.tick(100);
+	await settle();
+	assert.deepEqual(received, ["BBC000", "BBC100", "BBC200"]);
+	const since = server.pollUrls.map((url) =>
+		new URL(url).searchParams.get("since"),
+	);
+	assert.deepEqual(since, ["0", "3", "4"]);
+});
+
+test("an expired session means disconnected", async () => {
+	const { proxy, state } = await connectedProxy([
+		reply({ error: "Invalid session_id" }, 400),
+	]);
+	assert.equal(proxy.isConnected(), false);
+	assert.equal(state.device.connected, false);
+});
+
+test("three polling errors in a row mean disconnected", async () => {
+	const { proxy } = await connectedProxy([
+		reply({}, 500),
+		reply({}, 500),
+		reply({}, 500),
+	]);
+	assert.equal(proxy.isConnected(), true, "one error isn't enough");
+	mock.timers.tick(2000);
+	await settle();
+	assert.equal(proxy.isConnected(), true, "two errors aren't enough");
+	mock.timers.tick(2000);
+	await settle();
+	assert.equal(proxy.isConnected(), false);
+});
+
+test("reconnecting during the pause between polls leaves one poller", async () => {
+	// The first poll answers at once, so the loop sleeps 100 ms
+	const { server, proxy } = await connectedProxy([
+		reply({ notifications: [], next_sequence: 0 }),
+	]);
+	await proxy.disconnect();
+	await proxy.connect("http://proxy:8765");
+	await settle();
+	mock.timers.tick(100); // the old loop wakes up
+	await settle();
+	assert.equal(server.waitingPolls, 1);
+	assert.ok(
+		server.pollUrls.every((url, i) => i === 0 || url.includes("session_id=s2")),
+		"later polls are for the new session only",
+	);
+});
+
+test("a MAC address connects by address, anything else by name", async () => {
+	mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+	const server = fakeServer();
+	const proxy = new RestProxy(new StateManager(), () => {});
+	await proxy.connect("http://proxy:8765/", "aa:bb:cc:dd:ee:ff");
+	await proxy.disconnect();
+	await proxy.connect("http://proxy:8765", " Ultra Skelly ");
+	await proxy.disconnect();
+	await proxy.connect("http://proxy:8765");
+	await proxy.disconnect();
+	assert.deepEqual(server.connects, [
+		{ address: "aa:bb:cc:dd:ee:ff" },
+		{ name_filter: "Ultra Skelly" },
+		{},
+	]);
 });
