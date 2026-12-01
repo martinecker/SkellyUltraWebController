@@ -1,9 +1,11 @@
-// The write queue (sends go out one at a time) and notification handlers.
+// The write queue (sends go out one at a time), notification handlers and
+// waiting for replies.
 // Run with `npm test` (node:test).
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { afterEach, mock, test } from "node:test";
 import { ConnectionManager } from "../js/connection-manager.js";
+import { TIMEOUTS } from "../js/constants.js";
 import { StateManager } from "../js/state-manager.js";
 
 // A connection whose writes take a while, like Web Bluetooth's, and that
@@ -26,6 +28,8 @@ function slowConnection({ failOn = null } = {}) {
 		},
 	};
 }
+
+afterEach(() => mock.timers.reset());
 
 function manager(connection) {
 	const cm = new ConnectionManager(new StateManager(), () => {});
@@ -194,4 +198,76 @@ test("unsubscribing removes a handler from the active connection too", async () 
 	await cm.connect({ type: "direct" });
 	notify(cm, 0xbb, 0xe5, 0x30);
 	assert.deepEqual(got, ["BBE510"]);
+});
+
+test("a reply waited for comes after the handlers saw it", async () => {
+	const cm = connectable();
+	await cm.connect({ type: "direct" });
+	const seen = [];
+	cm.onNotification((hex) => seen.push(`handler ${hex}`));
+	const reply = cm.waitForResponse("BBC0").then((hex) => {
+		seen.push(`waiter ${hex}`);
+	});
+	notify(cm, 0xbb, 0xe5, 0x10); // not the one waited for
+	notify(cm, 0xbb, 0xc0, 0x00);
+	await reply;
+	assert.deepEqual(seen, ["handler BBE510", "handler BBC000", "waiter BBC000"]);
+});
+
+test("every waiter for a prefix gets the reply, once", async () => {
+	const cm = connectable();
+	await cm.connect({ type: "direct" });
+	const a = cm.waitForResponse("BBC7");
+	const b = cm.waitForResponse("BBC7");
+	notify(cm, 0xbb, 0xc7, 0x00);
+	notify(cm, 0xbb, 0xc7, 0x01);
+	assert.deepEqual(await Promise.all([a, b]), ["BBC700", "BBC700"]);
+	assert.equal(cm.waiters.length, 0);
+});
+
+test("a failing handler doesn't stop the others or the waiters", async () => {
+	const cm = connectable();
+	await cm.connect({ type: "direct" });
+	const got = [];
+	const error = mock.method(console, "error", () => {});
+	cm.onNotification(() => {
+		throw new Error("broken");
+	});
+	cm.onNotification((hex) => got.push(hex));
+	const reply = cm.waitForResponse("BBC0");
+	notify(cm, 0xbb, 0xc0, 0x00);
+	assert.equal(await reply, "BBC000");
+	assert.deepEqual(got, ["BBC000"]);
+	assert.equal(error.mock.callCount(), 1);
+	error.mock.restore();
+});
+
+test("waitForResponse without a timeout waits TIMEOUTS.ACK", async () => {
+	mock.timers.enable({ apis: ["setTimeout"] });
+	const cm = connectable();
+	await cm.connect({ type: "direct" });
+	let settled = false;
+	const wait = cm.waitForResponse("BBC0").finally(() => {
+		settled = true;
+	});
+	wait.catch(() => {});
+	mock.timers.tick(TIMEOUTS.ACK - 1);
+	await Promise.resolve();
+	assert.equal(settled, false);
+	mock.timers.tick(1);
+	await assert.rejects(wait, /Timeout waiting for BBC0/);
+	assert.equal(cm.waiters.length, 0);
+});
+
+test("a dropped connection fails the replies waited for", async () => {
+	const cm = connectable();
+	await cm.connect({ type: "direct" });
+	const wait = cm.waitForResponse("BBC0");
+	cm.bleManager.handleDisconnect(); // gattserverdisconnected
+	await assert.rejects(wait, /Disconnected/);
+});
+
+test("waitForResponse without a connection rejects", async () => {
+	const cm = new ConnectionManager(new StateManager(), () => {});
+	await assert.rejects(cm.waitForResponse("BBC0"), /No active connection/);
 });

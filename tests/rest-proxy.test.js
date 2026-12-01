@@ -1,27 +1,11 @@
-// RestProxy: reply waiting and notification polling. Run with `npm test`.
+// RestProxy: notification polling. Run with `npm test`.
 
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
-import { TIMEOUTS } from "../js/constants.js";
 import { RestProxy } from "../js/rest-proxy.js";
 import { StateManager } from "../js/state-manager.js";
 
 afterEach(() => mock.timers.reset());
-
-test("waitForResponse without a timeout waits TIMEOUTS.ACK", async () => {
-	mock.timers.enable({ apis: ["setTimeout"] });
-	const proxy = new RestProxy(new StateManager(), () => {});
-	let settled = false;
-	const wait = proxy.waitForResponse("BBC0").finally(() => {
-		settled = true;
-	});
-	wait.catch(() => {});
-	mock.timers.tick(TIMEOUTS.ACK - 1);
-	await Promise.resolve();
-	assert.equal(settled, false);
-	mock.timers.tick(1);
-	await assert.rejects(wait, /Timeout waiting for BBC0/);
-});
 
 // --- Polling, with fetch answered by a scripted REST server ---
 
@@ -81,12 +65,15 @@ async function connectedProxy(polls) {
 	const server = fakeServer(polls);
 	const state = new StateManager();
 	const logs = [];
-	const proxy = new RestProxy(state, (line) => logs.push(line));
 	const received = [];
-	proxy.onNotification((hex) => received.push(hex));
+	const disconnects = [];
+	const proxy = new RestProxy(state, (line) => logs.push(line), {
+		onNotification: (hex) => received.push(hex),
+		onDisconnect: () => disconnects.push(true),
+	});
 	await proxy.connect("http://proxy:8765");
 	await settle();
-	return { server, state, proxy, received, logs };
+	return { server, state, proxy, received, logs, disconnects };
 }
 
 const notification = (sequence, data) => ({ sequence, data });
@@ -123,7 +110,7 @@ test("an expired session means disconnected", async () => {
 });
 
 test("three polling errors in a row mean disconnected", async () => {
-	const { proxy } = await connectedProxy([
+	const { proxy, disconnects } = await connectedProxy([
 		reply({}, 500),
 		reply({}, 500),
 		reply({}, 500),
@@ -132,9 +119,11 @@ test("three polling errors in a row mean disconnected", async () => {
 	mock.timers.tick(2000);
 	await settle();
 	assert.equal(proxy.isConnected(), true, "two errors aren't enough");
+	assert.equal(disconnects.length, 0);
 	mock.timers.tick(2000);
 	await settle();
 	assert.equal(proxy.isConnected(), false);
+	assert.equal(disconnects.length, 1, "the disconnect is reported");
 });
 
 test("reconnecting during the pause between polls leaves one poller", async () => {

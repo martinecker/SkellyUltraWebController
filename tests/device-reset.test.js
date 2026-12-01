@@ -74,8 +74,6 @@ test("a new connect starts without the last device's state", async () => {
 			state.updateDevice({ name: "New Skelly", connected: true });
 		},
 		isConnected: () => true,
-		clearNotificationHandlers() {},
-		onNotification() {},
 	};
 	await cm.connect({ type: "direct" });
 	assert.equal(versionWhileConnecting, null);

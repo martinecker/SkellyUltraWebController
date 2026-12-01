@@ -3,16 +3,26 @@
  * Handles all Bluetooth Low Energy communication with the device
  */
 
-import { BLE_CONFIG, LOG_CLASSES, TIMEOUTS } from "./constants.js";
+import { BLE_CONFIG, LOG_CLASSES } from "./constants.js";
 import { bytesToHex } from "./protocol.js";
 
 /**
  * BLE Connection and Communication Manager
  */
 export class BLEManager {
-	constructor(stateManager, logger) {
+	/**
+	 * @param {StateManager} stateManager
+	 * @param {Function} logger
+	 * @param {Object} [events] - What the connection reports
+	 * @param {Function} [events.onNotification] - (hex, bytes) for each
+	 *   notification from the device
+	 * @param {Function} [events.onDisconnect] - Called once the connection
+	 *   is gone
+	 */
+	constructor(stateManager, logger, events = {}) {
 		this.state = stateManager;
 		this.log = logger;
+		this.events = events;
 
 		// BLE objects
 		this.device = null;
@@ -23,12 +33,6 @@ export class BLEManager {
 
 		// Connection state
 		this.isConnecting = false;
-
-		// Notification handlers
-		this.notificationHandlers = [];
-
-		// ACK waiters for request/response patterns
-		this.waiters = [];
 
 		// Bind methods to preserve 'this' context
 		this.handleDisconnect = this.handleDisconnect.bind(this);
@@ -253,8 +257,8 @@ export class BLEManager {
 		this.writeCharacteristic = null;
 		this.notifyCharacteristic = null;
 
-		// Fail pending waiters now rather than at their timeout
-		this.clearWaiters();
+		// Replies still awaited won't come
+		this.events.onDisconnect?.();
 
 		// Update state
 		this.state.setConnected(false);
@@ -288,102 +292,7 @@ export class BLEManager {
 		const hex = bytesToHex(value);
 
 		this.log(`RX ${hex}`, LOG_CLASSES.RX);
-
-		// Notify all registered handlers
-		for (const handler of this.notificationHandlers) {
-			try {
-				handler(hex, value);
-			} catch (error) {
-				console.error("Error in notification handler:", error);
-			}
-		}
-
-		// Handle waiters for request/response patterns
-		this.handleWaiters(hex);
-	}
-
-	/**
-	 * Register a notification handler
-	 * @param {Function} handler - Handler function (hex, bytes) => void
-	 * @returns {Function} - Unsubscribe function
-	 */
-	onNotification(handler) {
-		this.notificationHandlers.push(handler);
-
-		// Return unsubscribe function
-		return () => this.offNotification(handler);
-	}
-
-	/**
-	 * Unregister a notification handler
-	 * @param {Function} handler - Handler passed to onNotification
-	 */
-	offNotification(handler) {
-		const index = this.notificationHandlers.indexOf(handler);
-		if (index >= 0) {
-			this.notificationHandlers.splice(index, 1);
-		}
-	}
-
-	/**
-	 * Clear all notification handlers
-	 */
-	clearNotificationHandlers() {
-		this.notificationHandlers = [];
-	}
-
-	/**
-	 * Wait for a response with specific prefix
-	 * @param {string} prefix - Response prefix to wait for
-	 * @param {number} timeoutMs - Timeout in milliseconds
-	 * @returns {Promise<string>} - Response hex string
-	 */
-	waitForResponse(prefix, timeoutMs = TIMEOUTS.ACK) {
-		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => {
-				// Remove waiter from list
-				const index = this.waiters.indexOf(waiter);
-				if (index >= 0) {
-					this.waiters.splice(index, 1);
-				}
-				reject(new Error(`Timeout waiting for ${prefix}`));
-			}, timeoutMs);
-
-			const waiter = {
-				prefix,
-				resolve,
-				reject,
-				timer,
-			};
-
-			this.waiters.push(waiter);
-		});
-	}
-
-	/**
-	 * Handle waiters by checking if any match the received response
-	 * @param {string} hex - Received hex string
-	 */
-	handleWaiters(hex) {
-		for (let i = this.waiters.length - 1; i >= 0; i--) {
-			const waiter = this.waiters[i];
-			if (hex.startsWith(waiter.prefix)) {
-				clearTimeout(waiter.timer);
-				waiter.resolve(hex);
-				this.waiters.splice(i, 1);
-			}
-		}
-	}
-
-	/**
-	 * Clear all pending waiters (useful on disconnect)
-	 */
-	clearWaiters() {
-		for (const waiter of this.waiters) {
-			clearTimeout(waiter.timer);
-			waiter.reject(new Error("Disconnected"));
-		}
-		this.waiters.splice(0);
+		this.events.onNotification?.(hex, value);
 	}
 
 	/**

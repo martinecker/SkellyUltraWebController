@@ -7,14 +7,17 @@ import { StateManager } from "../js/state-manager.js";
 
 function bleManager() {
 	const logs = [];
-	const ble = new BLEManager(new StateManager(), (line) => logs.push(line));
-	return { ble, logs };
+	const received = [];
+	let disconnects = 0;
+	const ble = new BLEManager(new StateManager(), (line) => logs.push(line), {
+		onNotification: (hex) => received.push(hex),
+		onDisconnect: () => disconnects++,
+	});
+	return { ble, logs, received, disconnects: () => disconnects };
 }
 
 test("a notification is read from its DataView's own bytes only", () => {
-	const { ble } = bleManager();
-	const received = [];
-	ble.onNotification((hex) => received.push(hex));
+	const { ble, received } = bleManager();
 	// The DataView covers bytes 2..4 of a bigger buffer
 	const buffer = Uint8Array.of(0x11, 0x22, 0xbb, 0xc6, 0x01, 0x33).buffer;
 	ble.handleNotification({ target: { value: new DataView(buffer, 2, 3) } });
@@ -22,7 +25,7 @@ test("a notification is read from its DataView's own bytes only", () => {
 });
 
 test("disconnect cleans up once, not again from the GATT event", async () => {
-	const { ble, logs } = bleManager();
+	const { ble, logs, disconnects } = bleManager();
 	const listeners = new Set();
 	const device = {
 		gatt: {
@@ -40,4 +43,5 @@ test("disconnect cleans up once, not again from the GATT event", async () => {
 	device.addEventListener("gattserverdisconnected", ble.handleDisconnect);
 	await ble.disconnect();
 	assert.equal(logs.filter((line) => line === "Disconnected").length, 1);
+	assert.equal(disconnects(), 1, "reported once");
 });

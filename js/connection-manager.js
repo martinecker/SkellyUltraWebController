@@ -4,6 +4,7 @@
  */
 
 import { BLEManager } from "./ble-manager.js";
+import { TIMEOUTS } from "./constants.js";
 import { sleep } from "./protocol.js";
 import { RestProxy } from "./rest-proxy.js";
 
@@ -23,16 +24,24 @@ export class ConnectionManager {
 		this.state = stateManager;
 		this.log = logger;
 
-		// Create both connection implementations
-		this.bleManager = new BLEManager(stateManager, logger);
-		this.restProxy = new RestProxy(stateManager, logger);
+		// Notification handlers, then the replies waited for
+		// (waitForResponse): each notification goes to every handler first,
+		// then to every waiter it matches
+		this.notificationHandlers = [];
+		this.waiters = [];
+
+		// Both connection implementations; they only connect, write and
+		// report notifications and their disconnect here
+		const events = {
+			onNotification: (hex, bytes) => this.receive(hex, bytes),
+			onDisconnect: () => this.clearWaiters(),
+		};
+		this.bleManager = new BLEManager(stateManager, logger, events);
+		this.restProxy = new RestProxy(stateManager, logger, events);
 
 		// Active connection
 		this.activeConnection = null;
 		this.connectionType = null;
-
-		// Store notification handlers to register with active connection
-		this.notificationHandlers = [];
 
 		// Writes go out one at a time: Web Bluetooth rejects a write while
 		// another GATT operation is in progress, and overlapping REST posts
@@ -109,13 +118,6 @@ export class ConnectionManager {
 			this.activeConnection = null;
 			this.connectionType = null;
 			throw error;
-		}
-
-		// Clear any existing handlers in the active connection to avoid duplicates
-		// then register all stored notification handlers
-		this.activeConnection.clearNotificationHandlers();
-		for (const handler of this.notificationHandlers) {
-			this.activeConnection.onNotification(handler);
 		}
 
 		return true;
@@ -195,48 +197,77 @@ export class ConnectionManager {
 	}
 
 	/**
-	 * Register a notification handler
+	 * Register a notification handler; it stays registered across
+	 * connections
 	 * @param {Function} handler - Handler function (hex, bytes) => void
 	 * @returns {Function} - Unsubscribe function
 	 */
 	onNotification(handler) {
-		// Store handler for registration with active connection
 		this.notificationHandlers.push(handler);
-
-		// If already connected, register with active connection immediately
-		if (this.activeConnection) {
-			this.activeConnection.onNotification(handler);
-		}
-
-		// Return unsubscribe function
 		return () => {
 			const index = this.notificationHandlers.indexOf(handler);
 			if (index >= 0) {
 				this.notificationHandlers.splice(index, 1);
 			}
-			// The active connection holds its own copy of the handler
-			this.activeConnection?.offNotification?.(handler);
 		};
 	}
 
 	/**
-	 * Wait for a response with specific prefix
+	 * Wait for a notification starting with prefix
 	 * @param {string} prefix - Response prefix to wait for
 	 * @param {number} timeoutMs - Timeout in milliseconds
-	 * @returns {Promise<string>} - Response hex string
+	 * @returns {Promise<string>} - Response hex string; rejects at the
+	 *   timeout or when the connection goes
 	 */
-	waitForResponse(prefix, timeoutMs) {
+	waitForResponse(prefix, timeoutMs = TIMEOUTS.ACK) {
 		if (!this.activeConnection) {
 			return Promise.reject(new Error("No active connection"));
 		}
+		return new Promise((resolve, reject) => {
+			const waiter = { prefix, resolve, reject };
+			waiter.timer = setTimeout(() => {
+				this.removeWaiter(waiter);
+				reject(new Error(`Timeout waiting for ${prefix}`));
+			}, timeoutMs);
+			this.waiters.push(waiter);
+		});
+	}
 
-		if (this.activeConnection.waitForResponse) {
-			return this.activeConnection.waitForResponse(prefix, timeoutMs);
+	/**
+	 * A notification from the active connection: to every handler, then to
+	 * every waiter it answers
+	 * @param {string} hex
+	 * @param {Uint8Array} bytes
+	 */
+	receive(hex, bytes) {
+		// A copy: a handler may unsubscribe (itself or another) meanwhile
+		for (const handler of [...this.notificationHandlers]) {
+			try {
+				handler(hex, bytes);
+			} catch (error) {
+				console.error("Error in notification handler:", error);
+			}
 		}
+		for (const waiter of this.waiters.filter((w) => hex.startsWith(w.prefix))) {
+			this.removeWaiter(waiter);
+			waiter.resolve(hex);
+		}
+	}
 
-		return Promise.reject(
-			new Error("waitForResponse not supported by active connection"),
-		);
+	/** Fail the replies still waited for: the connection is gone */
+	clearWaiters() {
+		for (const waiter of this.waiters.splice(0)) {
+			clearTimeout(waiter.timer);
+			waiter.reject(new Error("Disconnected"));
+		}
+	}
+
+	removeWaiter(waiter) {
+		clearTimeout(waiter.timer);
+		const index = this.waiters.indexOf(waiter);
+		if (index >= 0) {
+			this.waiters.splice(index, 1);
+		}
 	}
 
 	/**

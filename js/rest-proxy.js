@@ -3,15 +3,22 @@
  * Implements BLE communication via the Skelly Ultra REST server
  */
 
-import { LOG_CLASSES, TIMEOUTS } from "./constants.js";
+import { LOG_CLASSES } from "./constants.js";
 import { bytesToHex, hexToBytes } from "./protocol.js";
 
 /**
  * REST Server Proxy for BLE Communication
  */
 export class RestProxy {
-	constructor(stateManager, logger) {
+	/**
+	 * @param {StateManager} stateManager
+	 * @param {Function} logger
+	 * @param {Object} [events] - What the connection reports, as for
+	 *   BLEManager: onNotification(hex, bytes), onDisconnect()
+	 */
+	constructor(stateManager, logger, events = {}) {
 		this.state = stateManager;
+		this.events = events;
 		this.log = logger;
 
 		// Connection state
@@ -22,9 +29,7 @@ export class RestProxy {
 		this.deviceAddress = null;
 		this.deviceName = null;
 
-		// Notification handling
-		this.notificationHandlers = [];
-		// Each polling loop runs for one generation; stopPolling() starts a new
+		// Notification polling. Each polling loop runs for one generation; stopPolling() starts a new
 		// one, so a loop still waiting (on a fetch or its pause) from before
 		// exits instead of running alongside the next connection's
 		this.pollGeneration = 0;
@@ -35,9 +40,6 @@ export class RestProxy {
 		this.pollingAbortController = null;
 		this.pollingErrorCount = 0;
 		this.maxPollingErrors = 3; // Give up after 3 consecutive errors
-
-		// Response waiters (for waitForResponse)
-		this.waiters = [];
 
 		// Keepalive
 		this.keepaliveInterval = null;
@@ -296,36 +298,6 @@ export class RestProxy {
 	}
 
 	/**
-	 * Register a notification handler
-	 * @param {Function} handler - Handler function (hex, bytes) => void
-	 * @returns {Function} - Unsubscribe function
-	 */
-	onNotification(handler) {
-		this.notificationHandlers.push(handler);
-
-		// Return unsubscribe function
-		return () => this.offNotification(handler);
-	}
-
-	/**
-	 * Unregister a notification handler
-	 * @param {Function} handler - Handler passed to onNotification
-	 */
-	offNotification(handler) {
-		const index = this.notificationHandlers.indexOf(handler);
-		if (index >= 0) {
-			this.notificationHandlers.splice(index, 1);
-		}
-	}
-
-	/**
-	 * Clear all notification handlers
-	 */
-	clearNotificationHandlers() {
-		this.notificationHandlers = [];
-	}
-
-	/**
 	 * Start long-polling for notifications
 	 */
 	startPolling() {
@@ -457,75 +429,10 @@ export class RestProxy {
 			const bytes = hexToBytes(hex);
 
 			this.log(`RX ${hex}`, LOG_CLASSES.RX);
-
-			// Handle any pending waiters first
-			this.handleWaiters(hex);
-
-			// Notify all registered handlers
-			for (const handler of this.notificationHandlers) {
-				try {
-					handler(hex, bytes);
-				} catch (error) {
-					console.error("Error in notification handler:", error);
-				}
-			}
+			this.events.onNotification?.(hex, bytes);
 		} catch (error) {
 			console.error("Error processing notification:", error);
 		}
-	}
-
-	/**
-	 * Wait for a response with specific prefix
-	 * @param {string} prefix - Response prefix to wait for
-	 * @param {number} timeoutMs - Timeout in milliseconds
-	 * @returns {Promise<string>} - Response hex string
-	 */
-	waitForResponse(prefix, timeoutMs = TIMEOUTS.ACK) {
-		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => {
-				// Remove waiter from list
-				const index = this.waiters.indexOf(waiter);
-				if (index >= 0) {
-					this.waiters.splice(index, 1);
-				}
-				reject(new Error(`Timeout waiting for ${prefix}`));
-			}, timeoutMs);
-
-			const waiter = {
-				prefix,
-				resolve,
-				reject,
-				timer,
-			};
-
-			this.waiters.push(waiter);
-		});
-	}
-
-	/**
-	 * Handle waiters by checking if any match the received response
-	 * @param {string} hex - Received hex string
-	 */
-	handleWaiters(hex) {
-		for (let i = this.waiters.length - 1; i >= 0; i--) {
-			const waiter = this.waiters[i];
-			if (hex.startsWith(waiter.prefix)) {
-				clearTimeout(waiter.timer);
-				waiter.resolve(hex);
-				this.waiters.splice(i, 1);
-			}
-		}
-	}
-
-	/**
-	 * Clear all pending waiters (useful on disconnect)
-	 */
-	clearWaiters() {
-		for (const waiter of this.waiters) {
-			clearTimeout(waiter.timer);
-			waiter.reject(new Error("Disconnected"));
-		}
-		this.waiters.splice(0);
 	}
 
 	/**
@@ -595,8 +502,8 @@ export class RestProxy {
 		this.nextSequence = 0;
 		this.seenSequences.clear();
 
-		// Fail pending waiters now rather than at their timeout
-		this.clearWaiters();
+		// Replies still awaited won't come
+		this.events.onDisconnect?.();
 
 		// Update state
 		this.state.setConnected(false);
