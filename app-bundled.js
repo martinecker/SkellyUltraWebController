@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-11-30T22:56:24.070471
+ * Generated: 2026-12-01T15:13:54.981003
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -976,6 +976,11 @@ function handleModalKey(e) {
 	if (!top) return;
 	e.preventDefault();
 	top.onEscape?.();
+}
+
+/** For tests: forget all dialogs, so one test's leftovers can't reach the next */
+function resetModals() {
+	openModals.length = 0;
 }
 
 function removeEntry(el) {

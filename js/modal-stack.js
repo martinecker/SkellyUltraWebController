@@ -56,6 +56,11 @@ export function handleModalKey(e) {
 	top.onEscape?.();
 }
 
+/** For tests: forget all dialogs, so one test's leftovers can't reach the next */
+export function resetModals() {
+	openModals.length = 0;
+}
+
 function removeEntry(el) {
 	const i = openModals.findIndex((m) => m.el === el);
 	if (i >= 0) openModals.splice(i, 1);

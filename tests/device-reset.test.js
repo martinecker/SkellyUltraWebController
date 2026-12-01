@@ -8,6 +8,7 @@ import { DEVICE_TYPES, TIMEOUTS } from "../js/constants.js";
 import { FileManager } from "../js/file-manager.js";
 import { RestProxy } from "../js/rest-proxy.js";
 import { StateManager } from "../js/state-manager.js";
+import { fakeConnection } from "./helpers.js";
 
 afterEach(() => mock.timers.reset());
 
@@ -87,7 +88,7 @@ test("a file list refresh doesn't time out after a disconnect", async () => {
 	mock.timers.enable({ apis: ["setTimeout"] });
 	const state = knownDevice();
 	const logs = [];
-	const connection = { isConnected: () => true, async send() {} };
+	const connection = fakeConnection();
 	const fileManager = new FileManager(connection, state, (line) =>
 		logs.push(line),
 	);

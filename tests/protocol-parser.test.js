@@ -1,12 +1,11 @@
-// File info (BBD0) in both firmware layouts and live status (BBE1) with and
-// without the scene byte, and device parameters (BBE0). Run with `npm test`
-// (node:test).
+// The parser: file info (BBD0) in both firmware layouts, live status (BBE1)
+// with and without the scene byte, device parameters (BBE0), capacity (BBD2)
+// and the shared light block. Run with `npm test` (node:test).
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { crc8, intToHex, utf16leHex } from "../js/protocol.js";
-import { ProtocolParser } from "../js/protocol-parser.js";
-import { StateManager } from "../js/state-manager.js";
+import { parseLights } from "../js/protocol-parser.js";
+import { fileInfo, frame, liveStatus, setup } from "./helpers.js";
 
 const LIGHT = "03C8102030010A"; // pulsing, 200, rgb 10/20/30, cycle on, speed 10
 const LIGHT_OBJECT = {
@@ -19,22 +18,20 @@ const LIGHT_OBJECT = {
 	effectSpeed: 10,
 };
 
-const withCrc = (body) =>
-	body + crc8(Uint8Array.from(Buffer.from(body, "hex")));
-
-function setup() {
-	const state = new StateManager();
-	const fileManager = { finalizeFilesIfDone() {} };
-	const parser = new ProtocolParser(state, fileManager, () => {});
-	return { state, parser };
-}
-
-// BBD0 up to the eye icon: serial 2, cluster 1002, total 3, action 0x06
-const fileInfoHead = `BBD0${intToHex(2, 2)}${intToHex(1002, 4)}${intToHex(3, 2)}000006${LIGHT.repeat(6)}05`;
+// Serial 2 of 3, cluster 1002, action 0x06, eye icon 5, position 7
+const FILE = {
+	serial: 2,
+	total: 3,
+	cluster: 1002,
+	action: 6,
+	lights: LIGHT.repeat(6),
+	eyeIcon: 5,
+	position: 7,
+};
 
 test("BBD0 with the scene byte (marker at byte 58)", () => {
 	const { state, parser } = setup();
-	parser.parse(withCrc(`${fileInfoHead}02075C55${utf16leHex("song.mp3")}`));
+	parser.parse(fileInfo({ ...FILE, scene: 2, name: "song.mp3" }));
 	const file = state.getFile(2);
 	assert.equal(file.cluster, 1002);
 	assert.equal(file.totalFiles, 3);
@@ -49,7 +46,7 @@ test("BBD0 with the scene byte (marker at byte 58)", () => {
 
 test("BBD0 without the scene byte (v66, marker at byte 57)", () => {
 	const { state, parser } = setup();
-	parser.parse(withCrc(`${fileInfoHead}075C55${utf16leHex("old.mp3")}`));
+	parser.parse(fileInfo({ ...FILE, scene: null, name: "old.mp3" }));
 	const file = state.getFile(2);
 	assert.equal(file.eyeIcon, 5);
 	assert.equal(file.scene, null);
@@ -59,7 +56,9 @@ test("BBD0 without the scene byte (v66, marker at byte 57)", () => {
 
 test("BBE1 with the scene byte", () => {
 	const { state, parser } = setup();
-	parser.parse(withCrc(`BBE106${LIGHT.repeat(6)}0401`));
+	parser.parse(
+		liveStatus({ action: 6, lights: LIGHT.repeat(6), eyeIcon: 4, scene: 1 }),
+	);
 	assert.equal(state.live.action, 6);
 	assert.equal(state.live.eyeIcon, 4);
 	assert.equal(state.live.scene, 1);
@@ -68,7 +67,9 @@ test("BBE1 with the scene byte", () => {
 
 test("BBE1 without the scene byte", () => {
 	const { state, parser } = setup();
-	parser.parse(withCrc(`BBE106${LIGHT.repeat(6)}04`));
+	parser.parse(
+		liveStatus({ action: 6, lights: LIGHT.repeat(6), eyeIcon: 4, scene: null }),
+	);
 	assert.equal(state.live.eyeIcon, 4);
 	assert.equal(state.live.scene, null);
 	assert.equal(state.live.lights.length, 6);
@@ -78,10 +79,46 @@ test("BBE0 keeps the PIN and the Wi-Fi password", () => {
 	const { state, parser } = setup();
 	const name = "536B656C6C79"; // "Skelly"
 	parser.parse(
-		withCrc(
-			`BBE0010100000000${"31323334"}${"6162636465666768"}00${"00".repeat(7)}06${name}`,
+		frame(
+			"BBE0",
+			`010100000000${"31323334"}${"6162636465666768"}00${"00".repeat(7)}06${name}`,
 		),
 	);
 	assert.equal(state.device.pinCode, "1234");
 	assert.equal(state.device.wifiPassword, "abcdefgh");
+});
+
+test("BBD2: free KB u32, file count, one mode byte", () => {
+	const { state, parser } = setup();
+	// 1000 KB free, 5 files, mode 1, then padding the old code read as part of the mode
+	parser.parse("BBD2000003E80501FFFFFF00");
+	assert.equal(state.device.capacityKb, 1000);
+	assert.equal(state.device.fileCount, 5);
+});
+
+test("light blocks: 6 channels of mode, brightness, rgb, cycle, speed", () => {
+	const lights = parseLights(`01FF102030000A${"02803040500105".repeat(5)}`);
+	assert.equal(lights.length, 6);
+	assert.deepEqual(lights[0], {
+		effectMode: 1,
+		brightness: 255,
+		r: 0x10,
+		g: 0x20,
+		b: 0x30,
+		colorCycle: 0,
+		effectSpeed: 10,
+	});
+	assert.deepEqual(lights[5], {
+		effectMode: 2,
+		brightness: 128,
+		r: 0x30,
+		g: 0x40,
+		b: 0x50,
+		colorCycle: 1,
+		effectSpeed: 5,
+	});
+});
+
+test("light blocks: a cut-off channel is skipped", () => {
+	assert.equal(parseLights("01FF102030000A01FF").length, 1);
 });

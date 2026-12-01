@@ -1,13 +1,16 @@
 // Modal stack (Escape goes to the top dialog). Run with `npm test`.
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import {
 	handleModalKey,
 	hideModal,
+	resetModals,
 	showModal,
 	topModal,
 } from "../js/modal-stack.js";
+
+afterEach(resetModals);
 
 // A stand-in for a .modal element: only its "hidden" class matters
 function fakeModal() {
