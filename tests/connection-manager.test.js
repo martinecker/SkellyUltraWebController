@@ -1,4 +1,5 @@
-// The write queue: sends go out one at a time. Run with `npm test` (node:test).
+// The write queue (sends go out one at a time) and notification handlers.
+// Run with `npm test` (node:test).
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -152,4 +153,45 @@ test("a failed sendLatest write rejects every caller it carried", async () => {
 		["rejected", "rejected", "fulfilled"],
 	);
 	assert.deepEqual(connection.sent, [1]);
+});
+
+// A manager whose direct BLE connect succeeds without a device
+function connectable() {
+	const cm = new ConnectionManager(new StateManager(), () => {});
+	cm.bleManager.connect = async () => {};
+	cm.bleManager.disconnect = async () => {};
+	cm.bleManager.isConnected = () => true;
+	return cm;
+}
+
+// A notification from the device through the BLE backend
+function notify(cm, ...bytes) {
+	const value = new DataView(Uint8Array.from(bytes).buffer);
+	cm.bleManager.handleNotification({ target: { value } });
+}
+
+test("handlers added before connecting get notifications, once even after a reconnect", async () => {
+	const cm = connectable();
+	const got = [];
+	cm.onNotification((hex) => got.push(hex));
+
+	await cm.connect({ type: "direct" });
+	notify(cm, 0xbb, 0xe5, 0x10);
+	await cm.connect({ type: "direct" });
+	notify(cm, 0xbb, 0xe5, 0x20);
+	assert.deepEqual(got, ["BBE510", "BBE520"]);
+});
+
+test("unsubscribing removes a handler from the active connection too", async () => {
+	const cm = connectable();
+	await cm.connect({ type: "direct" });
+	const got = [];
+	const stop = cm.onNotification((hex) => got.push(hex));
+	notify(cm, 0xbb, 0xe5, 0x10);
+
+	stop();
+	notify(cm, 0xbb, 0xe5, 0x20);
+	await cm.connect({ type: "direct" });
+	notify(cm, 0xbb, 0xe5, 0x30);
+	assert.deepEqual(got, ["BBE510"]);
 });

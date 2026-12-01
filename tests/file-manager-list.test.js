@@ -1,10 +1,12 @@
 // FileManager: the file list refresh always ends, even when the device's play
-// order (BBD1) or a write is lost; waiting for files; deleting. Run with
+// order (BBD1) or a write is lost; waiting for files; deleting; setting the
+// play order. Run with
 // `npm test` (node:test).
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { COMMANDS, TIMEOUTS } from "../js/constants.js";
+import { utf16leHex } from "../js/protocol.js";
 import { fileInfo, settle, setup } from "./helpers.js";
 
 beforeEach(() => mock.timers.enable({ apis: ["setTimeout", "Date"] }));
@@ -131,4 +133,34 @@ test("delete throws without an answer or when the send fails", async () => {
 
 	const failing = setup({ failTags: [COMMANDS.DELETE_FILE] }).fileManager;
 	await assert.rejects(failing.deleteFile(3, 1), /GATT operation failed/);
+});
+
+test("setFileOrder sends C9 per file (count, position, serial, name), then asks for the order", async () => {
+	const { state, connection, fileManager } = setup();
+	state.setFile(1, { serial: 1, name: "a.mp3" });
+	state.setFile(2, { serial: 2, name: "b.mp3" });
+
+	await fileManager.setFileOrder([2, 1]);
+
+	assert.deepEqual(connection.sent, [
+		COMMANDS.SET_FILE_ORDER,
+		COMMANDS.SET_FILE_ORDER,
+		COMMANDS.QUERY_FILE_ORDER,
+	]);
+	const [first, second] = connection.frames;
+	assert.equal(first.slice(4, 12), "02010002");
+	// Name: length (marker + name bytes), marker, UTF-16LE
+	assert.ok(first.endsWith(`0C5C55${utf16leHex("b.mp3")}`, first.length - 2));
+	assert.equal(second.slice(4, 12), "02020001");
+	assert.ok(second.endsWith(`0C5C55${utf16leHex("a.mp3")}`, second.length - 2));
+});
+
+test("setFileOrder sends nothing if a file is unknown or has no name", async () => {
+	const { state, connection, fileManager } = setup();
+	state.setFile(1, { serial: 1, name: "a.mp3" });
+	state.setFile(2, { serial: 2, name: " " });
+
+	await fileManager.setFileOrder([1, 3]);
+	await fileManager.setFileOrder([1, 2]);
+	assert.deepEqual(connection.sent, []);
 });

@@ -1,11 +1,12 @@
 // The parser: file info (BBD0) in both firmware layouts, live status (BBE1)
-// with and without the scene byte, device parameters (BBE0), capacity (BBD2)
-// and the shared light block. Run with `npm test` (node:test).
+// with and without the scene byte, device parameters (BBE0), volume, names,
+// version, playback, play order, capacity and the shared light block. Run
+// with `npm test` (node:test).
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseLights } from "../js/protocol-parser.js";
-import { fileInfo, frame, liveStatus, setup } from "./helpers.js";
+import { ProtocolParser, parseLights } from "../js/protocol-parser.js";
+import { asciiHex, fileInfo, frame, liveStatus, setup } from "./helpers.js";
 
 const LIGHT = "03C8102030010A"; // pulsing, 200, rgb 10/20/30, cycle on, speed 10
 const LIGHT_OBJECT = {
@@ -75,17 +76,86 @@ test("BBE1 without the scene byte", () => {
 	assert.equal(state.live.lights.length, 6);
 });
 
+// BBE0: 6 channel bytes, PIN (4 ASCII), Wi-Fi password (8 ASCII), show
+// mode, 7 unknown bytes, name length, name
+const deviceParams = ({ showMode = 0, name = "Skelly" } = {}) =>
+	frame(
+		"BBE0",
+		`010100000203${asciiHex("1234")}${asciiHex("abcdefgh")}` +
+			`${showMode.toString(16).padStart(2, "0")}${"00".repeat(7)}` +
+			`${name.length.toString(16).padStart(2, "0")}${asciiHex(name)}`,
+	);
+
 test("BBE0 keeps the PIN and the Wi-Fi password", () => {
 	const { state, parser } = setup();
-	const name = "536B656C6C79"; // "Skelly"
-	parser.parse(
-		frame(
-			"BBE0",
-			`010100000000${"31323334"}${"6162636465666768"}00${"00".repeat(7)}06${name}`,
-		),
-	);
+	parser.parse(deviceParams());
 	assert.equal(state.device.pinCode, "1234");
 	assert.equal(state.device.wifiPassword, "abcdefgh");
+});
+
+test("BBE0 channels and show mode", () => {
+	const { state, parser } = setup();
+	parser.parse(deviceParams({ showMode: 2 }));
+	assert.deepEqual(state.device.channels, [1, 1, 0, 0, 2, 3]);
+	assert.equal(state.device.showMode, 2);
+});
+
+test("BBE5 volume, BBE6 live (classic) name, BBEE version", () => {
+	const { state, parser } = setup();
+	parser.parse(frame("BBE5", "50"));
+	assert.equal(state.device.volume, 80);
+	const liveName = "Skelly(Live)";
+	parser.parse(
+		frame(
+			"BBE6",
+			liveName.length.toString(16).padStart(2, "0") + asciiHex(liveName),
+		),
+	);
+	assert.equal(state.device.liveName, liveName);
+	parser.parse(frame("BBEE", "44"));
+	assert.equal(state.device.version, "v68");
+});
+
+test("BBC6 tells the playback callback serial, playing and duration", () => {
+	const { state, fileManager } = setup();
+	const calls = [];
+	const parser = new ProtocolParser(
+		state,
+		fileManager,
+		() => {},
+		(...args) => calls.push(args),
+	);
+	parser.parse(frame("BBC6", "0003010078")); // serial 3, playing, 120 s
+	parser.parse(frame("BBC6", "0003000000"));
+	assert.deepEqual(calls, [
+		[3, true, 120],
+		[3, false, 0],
+	]);
+});
+
+test("BBD1 reads no more serials than it carries", () => {
+	const { state, parser } = setup();
+	parser.parse("BBD1030002000100"); // says 3, carries 2 (and a CRC byte)
+	assert.deepEqual(state.device.order, [2, 1]);
+	parser.parse("BBD100");
+	assert.deepEqual(state.device.order, []);
+});
+
+test("BBD0 with another total during a refresh starts the count over", async () => {
+	const { state, fileManager, parser } = setup();
+	await fileManager.refreshFileList();
+	parser.parse(fileInfo({ serial: 1, total: 2, name: "stale.mp3" }));
+	assert.equal(state.files.expected, 2);
+
+	// The files changed: now 1 file in all
+	parser.parse(fileInfo({ serial: 1, total: 1, name: "new.mp3" }));
+	assert.equal(state.files.expected, 1);
+	assert.deepEqual(
+		[...state.files.items.values()].map((file) => file.name),
+		["new.mp3"],
+	);
+	assert.equal(state.isFileListComplete(), true);
+	fileManager.endFetch();
 });
 
 test("BBD2: free KB u32, file count, one mode byte", () => {

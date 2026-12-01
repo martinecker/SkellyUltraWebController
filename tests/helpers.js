@@ -26,6 +26,10 @@ export function frame(tag, payload = "") {
 	return body + crc8(hexToBytes(body));
 }
 
+/** Hex of an ASCII string */
+export const asciiHex = (text) =>
+	Buffer.from(text, "ascii").toString("hex").toUpperCase();
+
 /** One light channel: static, full brightness, blue, no cycle, speed 0 */
 export const STATIC_BLUE = "01FF0000FF0000";
 
