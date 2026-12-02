@@ -33,7 +33,7 @@ export class ConnectionManager {
 		// Both connection implementations; they only connect, write and
 		// report notifications and their disconnect here
 		const events = {
-			onNotification: (hex, bytes) => this.receive(hex, bytes),
+			onNotification: (hex) => this.receive(hex),
 			onDisconnect: () => this.clearWaiters(),
 		};
 		this.bleManager = new BLEManager(stateManager, logger, events);
@@ -199,7 +199,7 @@ export class ConnectionManager {
 	/**
 	 * Register a notification handler; it stays registered across
 	 * connections
-	 * @param {Function} handler - Handler function (hex, bytes) => void
+	 * @param {Function} handler - Called with each notification (hex)
 	 * @returns {Function} - Unsubscribe function
 	 */
 	onNotification(handler) {
@@ -237,13 +237,12 @@ export class ConnectionManager {
 	 * A notification from the active connection: to every handler, then to
 	 * every waiter it answers
 	 * @param {string} hex
-	 * @param {Uint8Array} bytes
 	 */
-	receive(hex, bytes) {
+	receive(hex) {
 		// A copy: a handler may unsubscribe (itself or another) meanwhile
 		for (const handler of [...this.notificationHandlers]) {
 			try {
-				handler(hex, bytes);
+				handler(hex);
 			} catch (error) {
 				console.error("Error in notification handler:", error);
 			}

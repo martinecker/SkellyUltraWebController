@@ -37,130 +37,71 @@ export function parseLights(lightHex) {
 }
 
 /**
- * Protocol Response Parser
+ * Protocol Response Parser: reads each notification from the device into
+ * the state. Every notification starts with a 2-byte tag (RESPONSES).
  */
 export class ProtocolParser {
-	constructor(stateManager, fileManager, logger, onPlayPauseCallback = null) {
+	/**
+	 * @param {StateManager} stateManager
+	 * @param {FileManager} fileManager - Told about file infos and the play
+	 *   order, which drive the file list refresh
+	 * @param {Function} logger
+	 * @param {Object} [options]
+	 * @param {Function} [options.onPlayPause] - (serial, playing, duration)
+	 *   for each BBC6
+	 * @param {Function} [options.logKeepAlive] - () => whether to log the
+	 *   device's keepalives (FEDC)
+	 */
+	constructor(
+		stateManager,
+		fileManager,
+		logger,
+		{ onPlayPause = null, logKeepAlive = () => false } = {},
+	) {
 		this.state = stateManager;
 		this.fileManager = fileManager;
 		this.log = logger;
-		this.onPlayPause = onPlayPauseCallback;
+		this.onPlayPause = onPlayPause;
+		this.logKeepAlive = logKeepAlive;
+
+		/** Tag -> parse method; tags not listed are ignored */
+		this.handlers = new Map([
+			[RESPONSES.KEEP_ALIVE, this.parseKeepAlive],
+			[RESPONSES.DEVICE_PARAMS, this.parseDeviceParams],
+			[RESPONSES.LIVE_MODE, this.parseLiveStatus],
+			[RESPONSES.VOLUME, this.parseVolume],
+			[RESPONSES.LIVE_NAME, this.parseBTName],
+			[RESPONSES.VERSION, this.parseVersion],
+			[RESPONSES.CAPACITY, this.parseCapacity],
+			[RESPONSES.FILE_ORDER, this.parseOrder],
+			[RESPONSES.FILE_INFO, this.parseFileInfo],
+			[RESPONSES.ENABLE_CLASSIC_BT, this.parseEnableClassicBT],
+			[RESPONSES.START_TRANSFER, this.parseTransferStart],
+			[RESPONSES.CHUNK_DROPPED, this.parseChunkDropped],
+			[RESPONSES.TRANSFER_END, this.parseTransferEnd],
+			[RESPONSES.TRANSFER_CONFIRM, this.parseConfirmTransferAck],
+			[RESPONSES.TRANSFER_CANCEL, this.parseCancelAck],
+			[RESPONSES.RESUME_WRITE, this.parseResumeAck],
+			[RESPONSES.PLAYBACK, this.parsePlayAck],
+			[RESPONSES.DELETE_FILE, this.parseDeleteAck],
+			[RESPONSES.FORMAT, this.parseFormatAck],
+		]);
 	}
 
 	/**
-	 * Parse incoming BLE notification
-	 * @param {string} hex - Hex string
-	 * @param {Uint8Array} bytes - Byte array
+	 * Parse one notification from the device
+	 * @param {string} hex - The notification, uppercase hex
 	 */
-	parse(hex, _bytes) {
-		// Keepalive (FEDC)
-		if (hex.startsWith(RESPONSES.KEEP_ALIVE)) {
-			// Optionally log if advanced option is enabled
-			const advFEDC = document.querySelector("#advFEDC");
-			if (advFEDC?.checked) {
-				this.log("Keepalive (FEDC)", LOG_CLASSES.WARNING);
-			}
-			return;
-		}
+	parse(hex) {
+		this.handlers.get(hex.slice(0, 4))?.call(this, hex);
+	}
 
-		// Device parameters (BBE0)
-		if (hex.startsWith(RESPONSES.DEVICE_PARAMS)) {
-			this.parseDeviceParams(hex);
-			return;
-		}
-
-		// Live status (BBE1)
-		if (hex.startsWith(RESPONSES.LIVE_MODE)) {
-			this.parseLiveStatus(hex);
-			return;
-		}
-
-		// Volume (BBE5)
-		if (hex.startsWith(RESPONSES.VOLUME)) {
-			this.parseVolume(hex);
-			return;
-		}
-
-		// BT name (BBE6)
-		if (hex.startsWith(RESPONSES.LIVE_NAME)) {
-			this.parseBTName(hex);
-			return;
-		}
-
-		// Version (BBEE)
-		if (hex.startsWith(RESPONSES.VERSION)) {
-			this.parseVersion(hex);
-			return;
-		}
-
-		// Capacity (BBD2)
-		if (hex.startsWith(RESPONSES.CAPACITY)) {
-			this.parseCapacity(hex);
-			return;
-		}
-
-		// Play order (BBD1)
-		if (hex.startsWith(RESPONSES.FILE_ORDER)) {
-			this.parseOrder(hex);
-			return;
-		}
-
-		// File info (BBD0)
-		if (hex.startsWith(RESPONSES.FILE_INFO)) {
-			this.parseFileInfo(hex);
-			return;
-		}
-
-		// Enable Classic BT response (BBFD)
-		if (hex.startsWith(RESPONSES.ENABLE_CLASSIC_BT)) {
-			this.parseEnableClassicBT(hex);
-			return;
-		}
-
-		// Transfer responses
-		if (hex.startsWith(RESPONSES.START_TRANSFER)) {
-			this.parseTransferStart(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.CHUNK_DROPPED)) {
-			this.parseChunkDropped(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.TRANSFER_END)) {
-			this.parseTransferEnd(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.TRANSFER_CONFIRM)) {
-			this.parseConfirmTransferAck(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.TRANSFER_CANCEL)) {
-			this.parseCancelAck(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.RESUME_WRITE)) {
-			this.parseResumeAck(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.PLAYBACK)) {
-			this.parsePlayAck(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.DELETE_FILE)) {
-			this.parseDeleteAck(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.FORMAT)) {
-			this.parseFormatAck(hex);
-			return;
+	/**
+	 * Keepalive (FEDC), sent by the device on its own: only logged, if asked
+	 */
+	parseKeepAlive() {
+		if (this.logKeepAlive()) {
+			this.log("Keepalive (FEDC)", LOG_CLASSES.WARNING);
 		}
 	}
 
@@ -270,11 +211,7 @@ export class ProtocolParser {
 		const orders = parsePlayOrder(hex);
 		this.state.updateDevice({ order: orders });
 		this.log(`File Order by Serial: ${JSON.stringify(orders)}`);
-
-		// Order arrival completes the refresh - enable UI and trigger update
-		if (this.state.files.activeFetch) {
-			this.fileManager.endFetch();
-		}
+		this.fileManager.orderArrived();
 	}
 
 	/**

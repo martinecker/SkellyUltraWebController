@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-01T23:23:04.524161
+ * Generated: 2026-12-02T15:11:42.379563
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -1774,7 +1774,7 @@ class BLEManager {
 	 * @param {StateManager} stateManager
 	 * @param {Function} logger
 	 * @param {Object} [events] - What the connection reports
-	 * @param {Function} [events.onNotification] - (hex, bytes) for each
+	 * @param {Function} [events.onNotification] - (hex) for each
 	 *   notification from the device
 	 * @param {Function} [events.onDisconnect] - Called once the connection
 	 *   is gone
@@ -2052,7 +2052,7 @@ class BLEManager {
 		const hex = bytesToHex(value);
 
 		this.log(`RX ${hex}`, LOG_CLASSES.RX);
-		this.events.onNotification?.(hex, value);
+		this.events.onNotification?.(hex);
 	}
 
 	/**
@@ -2086,7 +2086,7 @@ class RestProxy {
 	 * @param {StateManager} stateManager
 	 * @param {Function} logger
 	 * @param {Object} [events] - What the connection reports, as for
-	 *   BLEManager: onNotification(hex, bytes), onDisconnect()
+	 *   BLEManager: onNotification(hex), onDisconnect()
 	 */
 	constructor(stateManager, logger, events = {}) {
 		this.state = stateManager;
@@ -2497,11 +2497,11 @@ class RestProxy {
 	 */
 	handleNotification(notification) {
 		try {
-			const hex = notification.data.replace(/\s+/g, ""); // Remove spaces
-			const bytes = hexToBytes(hex);
+			// The same form as from BLE: uppercase, no spaces (and whole bytes)
+			const hex = bytesToHex(hexToBytes(notification.data));
 
 			this.log(`RX ${hex}`, LOG_CLASSES.RX);
-			this.events.onNotification?.(hex, bytes);
+			this.events.onNotification?.(hex);
 		} catch (error) {
 			console.error("Error processing notification:", error);
 		}
@@ -2631,7 +2631,7 @@ class ConnectionManager {
 		// Both connection implementations; they only connect, write and
 		// report notifications and their disconnect here
 		const events = {
-			onNotification: (hex, bytes) => this.receive(hex, bytes),
+			onNotification: (hex) => this.receive(hex),
 			onDisconnect: () => this.clearWaiters(),
 		};
 		this.bleManager = new BLEManager(stateManager, logger, events);
@@ -2797,7 +2797,7 @@ class ConnectionManager {
 	/**
 	 * Register a notification handler; it stays registered across
 	 * connections
-	 * @param {Function} handler - Handler function (hex, bytes) => void
+	 * @param {Function} handler - Called with each notification (hex)
 	 * @returns {Function} - Unsubscribe function
 	 */
 	onNotification(handler) {
@@ -2835,13 +2835,12 @@ class ConnectionManager {
 	 * A notification from the active connection: to every handler, then to
 	 * every waiter it answers
 	 * @param {string} hex
-	 * @param {Uint8Array} bytes
 	 */
-	receive(hex, bytes) {
+	receive(hex) {
 		// A copy: a handler may unsubscribe (itself or another) meanwhile
 		for (const handler of [...this.notificationHandlers]) {
 			try {
-				handler(hex, bytes);
+				handler(hex);
 			} catch (error) {
 				console.error("Error in notification handler:", error);
 			}
@@ -3039,6 +3038,16 @@ class FileManager {
 				`Couldn't ask for the file list: ${error.message}`,
 				LOG_CLASSES.WARNING,
 			);
+			this.endFetch();
+		}
+	}
+
+	/**
+	 * The device sent its play order (BBD1): that completes a file list
+	 * refresh, if one is running
+	 */
+	orderArrived() {
+		if (this.state.files.activeFetch) {
 			this.endFetch();
 		}
 	}
@@ -4219,130 +4228,71 @@ function parseLights(lightHex) {
 }
 
 /**
- * Protocol Response Parser
+ * Protocol Response Parser: reads each notification from the device into
+ * the state. Every notification starts with a 2-byte tag (RESPONSES).
  */
 class ProtocolParser {
-	constructor(stateManager, fileManager, logger, onPlayPauseCallback = null) {
+	/**
+	 * @param {StateManager} stateManager
+	 * @param {FileManager} fileManager - Told about file infos and the play
+	 *   order, which drive the file list refresh
+	 * @param {Function} logger
+	 * @param {Object} [options]
+	 * @param {Function} [options.onPlayPause] - (serial, playing, duration)
+	 *   for each BBC6
+	 * @param {Function} [options.logKeepAlive] - () => whether to log the
+	 *   device's keepalives (FEDC)
+	 */
+	constructor(
+		stateManager,
+		fileManager,
+		logger,
+		{ onPlayPause = null, logKeepAlive = () => false } = {},
+	) {
 		this.state = stateManager;
 		this.fileManager = fileManager;
 		this.log = logger;
-		this.onPlayPause = onPlayPauseCallback;
+		this.onPlayPause = onPlayPause;
+		this.logKeepAlive = logKeepAlive;
+
+		/** Tag -> parse method; tags not listed are ignored */
+		this.handlers = new Map([
+			[RESPONSES.KEEP_ALIVE, this.parseKeepAlive],
+			[RESPONSES.DEVICE_PARAMS, this.parseDeviceParams],
+			[RESPONSES.LIVE_MODE, this.parseLiveStatus],
+			[RESPONSES.VOLUME, this.parseVolume],
+			[RESPONSES.LIVE_NAME, this.parseBTName],
+			[RESPONSES.VERSION, this.parseVersion],
+			[RESPONSES.CAPACITY, this.parseCapacity],
+			[RESPONSES.FILE_ORDER, this.parseOrder],
+			[RESPONSES.FILE_INFO, this.parseFileInfo],
+			[RESPONSES.ENABLE_CLASSIC_BT, this.parseEnableClassicBT],
+			[RESPONSES.START_TRANSFER, this.parseTransferStart],
+			[RESPONSES.CHUNK_DROPPED, this.parseChunkDropped],
+			[RESPONSES.TRANSFER_END, this.parseTransferEnd],
+			[RESPONSES.TRANSFER_CONFIRM, this.parseConfirmTransferAck],
+			[RESPONSES.TRANSFER_CANCEL, this.parseCancelAck],
+			[RESPONSES.RESUME_WRITE, this.parseResumeAck],
+			[RESPONSES.PLAYBACK, this.parsePlayAck],
+			[RESPONSES.DELETE_FILE, this.parseDeleteAck],
+			[RESPONSES.FORMAT, this.parseFormatAck],
+		]);
 	}
 
 	/**
-	 * Parse incoming BLE notification
-	 * @param {string} hex - Hex string
-	 * @param {Uint8Array} bytes - Byte array
+	 * Parse one notification from the device
+	 * @param {string} hex - The notification, uppercase hex
 	 */
-	parse(hex, _bytes) {
-		// Keepalive (FEDC)
-		if (hex.startsWith(RESPONSES.KEEP_ALIVE)) {
-			// Optionally log if advanced option is enabled
-			const advFEDC = document.querySelector("#advFEDC");
-			if (advFEDC?.checked) {
-				this.log("Keepalive (FEDC)", LOG_CLASSES.WARNING);
-			}
-			return;
-		}
+	parse(hex) {
+		this.handlers.get(hex.slice(0, 4))?.call(this, hex);
+	}
 
-		// Device parameters (BBE0)
-		if (hex.startsWith(RESPONSES.DEVICE_PARAMS)) {
-			this.parseDeviceParams(hex);
-			return;
-		}
-
-		// Live status (BBE1)
-		if (hex.startsWith(RESPONSES.LIVE_MODE)) {
-			this.parseLiveStatus(hex);
-			return;
-		}
-
-		// Volume (BBE5)
-		if (hex.startsWith(RESPONSES.VOLUME)) {
-			this.parseVolume(hex);
-			return;
-		}
-
-		// BT name (BBE6)
-		if (hex.startsWith(RESPONSES.LIVE_NAME)) {
-			this.parseBTName(hex);
-			return;
-		}
-
-		// Version (BBEE)
-		if (hex.startsWith(RESPONSES.VERSION)) {
-			this.parseVersion(hex);
-			return;
-		}
-
-		// Capacity (BBD2)
-		if (hex.startsWith(RESPONSES.CAPACITY)) {
-			this.parseCapacity(hex);
-			return;
-		}
-
-		// Play order (BBD1)
-		if (hex.startsWith(RESPONSES.FILE_ORDER)) {
-			this.parseOrder(hex);
-			return;
-		}
-
-		// File info (BBD0)
-		if (hex.startsWith(RESPONSES.FILE_INFO)) {
-			this.parseFileInfo(hex);
-			return;
-		}
-
-		// Enable Classic BT response (BBFD)
-		if (hex.startsWith(RESPONSES.ENABLE_CLASSIC_BT)) {
-			this.parseEnableClassicBT(hex);
-			return;
-		}
-
-		// Transfer responses
-		if (hex.startsWith(RESPONSES.START_TRANSFER)) {
-			this.parseTransferStart(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.CHUNK_DROPPED)) {
-			this.parseChunkDropped(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.TRANSFER_END)) {
-			this.parseTransferEnd(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.TRANSFER_CONFIRM)) {
-			this.parseConfirmTransferAck(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.TRANSFER_CANCEL)) {
-			this.parseCancelAck(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.RESUME_WRITE)) {
-			this.parseResumeAck(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.PLAYBACK)) {
-			this.parsePlayAck(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.DELETE_FILE)) {
-			this.parseDeleteAck(hex);
-			return;
-		}
-
-		if (hex.startsWith(RESPONSES.FORMAT)) {
-			this.parseFormatAck(hex);
-			return;
+	/**
+	 * Keepalive (FEDC), sent by the device on its own: only logged, if asked
+	 */
+	parseKeepAlive() {
+		if (this.logKeepAlive()) {
+			this.log("Keepalive (FEDC)", LOG_CLASSES.WARNING);
 		}
 	}
 
@@ -4452,11 +4402,7 @@ class ProtocolParser {
 		const orders = parsePlayOrder(hex);
 		this.state.updateDevice({ order: orders });
 		this.log(`File Order by Serial: ${JSON.stringify(orders)}`);
-
-		// Order arrival completes the refresh - enable UI and trigger update
-		if (this.state.files.activeFetch) {
-			this.fileManager.endFetch();
-		}
+		this.fileManager.orderArrived();
 	}
 
 	/**
@@ -8589,8 +8535,12 @@ class SkellyApp {
 				this.state,
 				this.fileManager,
 				this.logger.log.bind(this.logger),
-				(serial, playing, duration) =>
-					this.fileTable.playStateChanged(serial, playing, duration),
+				{
+					onPlayPause: (serial, playing, duration) =>
+						this.fileTable.playStateChanged(serial, playing, duration),
+					// Advanced menu: "Log keepalives"
+					logKeepAlive: () => $("#advFEDC")?.checked === true,
+				},
 			);
 
 			// Connect dialog and connect sequence
@@ -8621,9 +8571,7 @@ class SkellyApp {
 			});
 
 			// Register protocol parser with connection manager
-			this.connection.onNotification((hex, bytes) => {
-				this.parser.parse(hex, bytes);
-			});
+			this.connection.onNotification((hex) => this.parser.parse(hex));
 
 			// Subscribe to state changes
 			this.subscribeToStateChanges();

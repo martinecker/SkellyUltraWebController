@@ -119,18 +119,40 @@ test("BBE5 volume, BBE6 live (classic) name, BBEE version", () => {
 test("BBC6 tells the playback callback serial, playing and duration", () => {
 	const { state, fileManager } = setup();
 	const calls = [];
-	const parser = new ProtocolParser(
-		state,
-		fileManager,
-		() => {},
-		(...args) => calls.push(args),
-	);
+	const parser = new ProtocolParser(state, fileManager, () => {}, {
+		onPlayPause: (...args) => calls.push(args),
+	});
 	parser.parse(frame("BBC6", "0003010078")); // serial 3, playing, 120 s
 	parser.parse(frame("BBC6", "0003000000"));
 	assert.deepEqual(calls, [
 		[3, true, 120],
 		[3, false, 0],
 	]);
+});
+
+test("keepalives (FEDC) are logged only when asked", () => {
+	const { state, fileManager, parser, logs } = setup();
+	parser.parse("FEDC00EF");
+	assert.deepEqual(logs, []);
+
+	const logged = [];
+	const asked = new ProtocolParser(
+		state,
+		fileManager,
+		(line) => logged.push(line),
+		{ logKeepAlive: () => true },
+	);
+	asked.parse("FEDC00EF");
+	assert.deepEqual(logged, ["Keepalive (FEDC)"]);
+});
+
+test("a notification with an unknown tag changes nothing", () => {
+	const { state, parser, logs } = setup();
+	const before = JSON.stringify(state.device);
+	parser.parse("BBCC112233445566");
+	parser.parse("");
+	assert.equal(JSON.stringify(state.device), before);
+	assert.deepEqual(logs, []);
 });
 
 test("BBD1 reads no more serials than it carries", () => {

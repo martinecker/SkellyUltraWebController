@@ -14,7 +14,7 @@ export class RestProxy {
 	 * @param {StateManager} stateManager
 	 * @param {Function} logger
 	 * @param {Object} [events] - What the connection reports, as for
-	 *   BLEManager: onNotification(hex, bytes), onDisconnect()
+	 *   BLEManager: onNotification(hex), onDisconnect()
 	 */
 	constructor(stateManager, logger, events = {}) {
 		this.state = stateManager;
@@ -425,11 +425,11 @@ export class RestProxy {
 	 */
 	handleNotification(notification) {
 		try {
-			const hex = notification.data.replace(/\s+/g, ""); // Remove spaces
-			const bytes = hexToBytes(hex);
+			// The same form as from BLE: uppercase, no spaces (and whole bytes)
+			const hex = bytesToHex(hexToBytes(notification.data));
 
 			this.log(`RX ${hex}`, LOG_CLASSES.RX);
-			this.events.onNotification?.(hex, bytes);
+			this.events.onNotification?.(hex);
 		} catch (error) {
 			console.error("Error processing notification:", error);
 		}

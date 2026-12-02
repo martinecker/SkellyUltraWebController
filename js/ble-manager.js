@@ -14,7 +14,7 @@ export class BLEManager {
 	 * @param {StateManager} stateManager
 	 * @param {Function} logger
 	 * @param {Object} [events] - What the connection reports
-	 * @param {Function} [events.onNotification] - (hex, bytes) for each
+	 * @param {Function} [events.onNotification] - (hex) for each
 	 *   notification from the device
 	 * @param {Function} [events.onDisconnect] - Called once the connection
 	 *   is gone
@@ -292,7 +292,7 @@ export class BLEManager {
 		const hex = bytesToHex(value);
 
 		this.log(`RX ${hex}`, LOG_CLASSES.RX);
-		this.events.onNotification?.(hex, value);
+		this.events.onNotification?.(hex);
 	}
 
 	/**

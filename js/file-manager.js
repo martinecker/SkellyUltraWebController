@@ -165,6 +165,16 @@ export class FileManager {
 	}
 
 	/**
+	 * The device sent its play order (BBD1): that completes a file list
+	 * refresh, if one is running
+	 */
+	orderArrived() {
+		if (this.state.files.activeFetch) {
+			this.endFetch();
+		}
+	}
+
+	/**
 	 * End the refresh: stop its timeout and enable the file list again
 	 */
 	endFetch() {

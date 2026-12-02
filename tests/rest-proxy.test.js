@@ -101,6 +101,22 @@ test("each notification is handled once, polling from next_sequence", async () =
 	assert.deepEqual(since, ["0", "3", "4"]);
 });
 
+test("notifications arrive as uppercase hex without spaces; odd hex is dropped", async () => {
+	const error = mock.method(console, "error", () => {});
+	try {
+		const { received } = await connectedProxy([
+			reply({
+				notifications: [notification(1, "bb c0 00"), notification(2, "BBC")],
+				next_sequence: 3,
+			}),
+		]);
+		assert.deepEqual(received, ["BBC000"]);
+		assert.equal(error.mock.callCount(), 1);
+	} finally {
+		error.mock.restore();
+	}
+});
+
 test("an expired session means disconnected", async () => {
 	const { proxy, state } = await connectedProxy([
 		reply({ error: "Invalid session_id" }, 400),

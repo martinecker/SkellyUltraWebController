@@ -146,8 +146,12 @@ class SkellyApp {
 				this.state,
 				this.fileManager,
 				this.logger.log.bind(this.logger),
-				(serial, playing, duration) =>
-					this.fileTable.playStateChanged(serial, playing, duration),
+				{
+					onPlayPause: (serial, playing, duration) =>
+						this.fileTable.playStateChanged(serial, playing, duration),
+					// Advanced menu: "Log keepalives"
+					logKeepAlive: () => $("#advFEDC")?.checked === true,
+				},
 			);
 
 			// Connect dialog and connect sequence
@@ -178,9 +182,7 @@ class SkellyApp {
 			});
 
 			// Register protocol parser with connection manager
-			this.connection.onNotification((hex, bytes) => {
-				this.parser.parse(hex, bytes);
-			});
+			this.connection.onNotification((hex) => this.parser.parse(hex));
 
 			// Subscribe to state changes
 			this.subscribeToStateChanges();
