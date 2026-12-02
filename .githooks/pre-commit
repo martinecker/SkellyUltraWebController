@@ -2,8 +2,9 @@
 # Auto-format staged JS/HTML files with Biome before committing.
 # Re-stages only the originally-staged files so partial commits work correctly.
 
-# Capture which files were staged before Biome runs
-STAGED=$(git diff --name-only --cached)
+# Capture which files were staged before Biome runs (not deleted ones:
+# git add can't add those back)
+STAGED=$(git diff --name-only --cached --diff-filter=d)
 
 npx @biomejs/biome check --staged --write --no-errors-on-unmatched
 
