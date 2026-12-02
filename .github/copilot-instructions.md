@@ -31,8 +31,9 @@ This is a **vanilla JS, no-framework** web app. npm is only used for dev tools a
 ```
 js/constants.js → js/protocol.js → js/dom.js → js/modal-stack.js
 → js/device-settings.js → js/state-manager.js → js/ble-manager.js
-→ js/rest-proxy.js → js/connection-manager.js → js/file-manager.js
-→ js/protocol-parser.js → js/edit-modal.js → js/transfer-modal.js
+→ js/rest-proxy.js → js/connection-manager.js → js/upload.js
+→ js/file-manager.js → js/audio-converter.js → js/protocol-parser.js
+→ js/edit-modal.js → js/transfer-modal.js
 → js/elevenlabs.js → js/connect-dialog.js → js/live-controls.js
 → js/file-table.js → js/device-panel.js → app-modular.js
 ```

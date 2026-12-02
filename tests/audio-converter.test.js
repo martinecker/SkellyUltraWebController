@@ -3,9 +3,9 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AudioConverter } from "../js/file-manager.js";
+import { AudioConverter } from "../js/audio-converter.js";
 
-const converter = new AudioConverter(() => {});
+const converter = new AudioConverter();
 
 // A stand-in for an AudioBuffer
 const audioBuffer = (...channels) => ({

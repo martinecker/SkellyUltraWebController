@@ -68,6 +68,8 @@ export class TransferModalManager {
 		// Tracks whether the user has manually typed into the filename field,
 		// so picking a new file only auto-fills it when they haven't.
 		this._fileNameUserEdited = false;
+		// The local file picked for upload: { file, bytes }, or null
+		this.picked = null;
 
 		this.initializeModal();
 	}
@@ -113,7 +115,7 @@ export class TransferModalManager {
 		this._lockedFilename = lockedFilename;
 
 		// Reset file picker and progress
-		this.fileManager.clearFilePickerData();
+		this.picked = null;
 		const fileInput = $("#fileInput");
 		if (fileInput) fileInput.value = "";
 		if ($("#progText")) $("#progText").textContent = "0 / 0";
@@ -154,7 +156,7 @@ export class TransferModalManager {
 		hideModal(this.modal);
 		this._mode = null;
 		this._lockedFilename = "";
-		this.fileManager.clearFilePickerData();
+		this.picked = null;
 		const fileInput = $("#fileInput");
 		if (fileInput) fileInput.value = "";
 	}
@@ -695,19 +697,12 @@ export class TransferModalManager {
 		if (!file) return;
 
 		try {
-			// Read file bytes immediately so pickerData is available right away
+			// Read the bytes now; conversion happens on Send (handleFileSend)
 			const buffer = await file.arrayBuffer();
-			const originalBytes = new Uint8Array(buffer);
+			const bytes = new Uint8Array(buffer);
+			this.picked = { file, bytes };
 
-			// Store raw file data — conversion happens lazily in handleFileSend
-			this.fileManager.storeFilePickerData(
-				file,
-				originalBytes,
-				originalBytes,
-				file.name,
-			);
-
-			this.log(`Picked file: ${file.name} (${originalBytes.length} bytes)`);
+			this.log(`Picked file: ${file.name} (${bytes.length} bytes)`);
 
 			// Fill in the filename from the picked file (truncated to fit the
 			// device's limit), unless the user has manually edited it — picking a
@@ -818,33 +813,30 @@ export class TransferModalManager {
 			}
 		} else {
 			// --- Local file path ---
-			const pickerData = this.fileManager.getFilePickerData();
-			if (!pickerData.file && !pickerData.fileBytes) {
+			const picked = this.picked;
+			if (!picked) {
 				this.log("Pick a file first.", LOG_CLASSES.WARNING);
 				return false;
 			}
 
-			fileBytes = pickerData.fileBytes;
-			fileName = pickerData.fileName;
+			fileBytes = picked.bytes;
+			fileName = picked.file.name;
 
-			// If user toggled "Convert" AFTER selecting the file, convert now
+			// Convert on Send, so the Convert setting at Send time counts
 			try {
-				if ($("#chkConvert")?.checked && pickerData.file) {
+				if ($("#chkConvert")?.checked) {
 					const kbps = this.mp3Kbps();
 					this.log(`Converting to MP3 mono (${kbps} kbps) before send…`);
 					const result = await this.audioConverter.convertToDeviceMp3(
-						pickerData.file,
+						picked.file,
 						kbps,
 					);
 					fileBytes = result.u8;
 					const typed = ($("#fileName")?.value || "").trim();
-					if (!typed || typed === pickerData.fileName) {
+					if (!typed || typed === picked.file.name) {
 						$("#fileName").value = result.name;
 					}
 					fileName = result.name;
-				} else if (!$("#chkConvert")?.checked && pickerData.originalBytes) {
-					fileBytes = pickerData.originalBytes;
-					fileName = pickerData.file?.name || pickerData.fileName;
 				}
 			} catch (error) {
 				// Rather than upload something the device may not play

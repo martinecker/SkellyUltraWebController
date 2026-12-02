@@ -3,6 +3,7 @@
  * Orchestrates all modules and initializes the application
  */
 
+import { AudioConverter } from "./js/audio-converter.js";
 import { ConnectDialog } from "./js/connect-dialog.js";
 import { ConnectionManager } from "./js/connection-manager.js";
 import {
@@ -16,7 +17,7 @@ import {
 import { DevicePanel } from "./js/device-panel.js";
 import { $ } from "./js/dom.js";
 import { EditModalManager } from "./js/edit-modal.js";
-import { AudioConverter, FileManager } from "./js/file-manager.js";
+import { FileManager } from "./js/file-manager.js";
 import { FileTable } from "./js/file-table.js";
 import { LiveControls } from "./js/live-controls.js";
 import { hideModal, showModal } from "./js/modal-stack.js";
@@ -107,9 +108,7 @@ class SkellyApp {
 			);
 
 			// Initialize audio converter
-			this.audioConverter = new AudioConverter(
-				this.logger.log.bind(this.logger),
-			);
+			this.audioConverter = new AudioConverter();
 
 			// Initialize edit modal manager (before parser so we can pass callback)
 			this.editModal = new EditModalManager(

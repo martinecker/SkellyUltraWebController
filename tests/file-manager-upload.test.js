@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { COMMANDS, TRANSFER_CONFIG } from "../js/constants.js";
-import { LossTracker } from "../js/file-manager.js";
 import { intToHex } from "../js/protocol.js";
+import { LossTracker } from "../js/upload.js";
 import { fileInfo, frame, settle, setup } from "./helpers.js";
 
 test("a second upload is refused while one runs", async () => {
@@ -475,24 +475,24 @@ test("a new file is put first in the play order the device had", async () => {
 
 test("chunk size: an override within 15-500, else MTU - 8 up to 500, else 250", () => {
 	const { connection, fileManager } = setup();
-	assert.equal(fileManager.getChunkSize(), 250, "MTU unknown");
+	assert.equal(fileManager.uploader.getChunkSize(), 250, "MTU unknown");
 	connection.getMtuSize = () => 247;
-	assert.equal(fileManager.getChunkSize(), 239);
+	assert.equal(fileManager.uploader.getChunkSize(), 239);
 	connection.getMtuSize = () => 600;
-	assert.equal(fileManager.getChunkSize(), 500);
-	assert.equal(fileManager.getChunkSize(15), 15);
-	assert.equal(fileManager.getChunkSize(500), 500);
-	assert.equal(fileManager.getChunkSize(14), 500, "too small: auto");
-	assert.equal(fileManager.getChunkSize(501), 500, "too large: auto");
+	assert.equal(fileManager.uploader.getChunkSize(), 500);
+	assert.equal(fileManager.uploader.getChunkSize(15), 15);
+	assert.equal(fileManager.uploader.getChunkSize(500), 500);
+	assert.equal(fileManager.uploader.getChunkSize(14), 500, "too small: auto");
+	assert.equal(fileManager.uploader.getChunkSize(501), 500, "too large: auto");
 });
 
 test("chunk pause: an override within 10-1000 ms, else 100 ms", () => {
 	const { fileManager } = setup();
-	assert.equal(fileManager.getChunkDelay(), 100);
-	assert.equal(fileManager.getChunkDelay(10), 10);
-	assert.equal(fileManager.getChunkDelay(1000), 1000);
-	assert.equal(fileManager.getChunkDelay(9), 100);
-	assert.equal(fileManager.getChunkDelay(1001), 100);
+	assert.equal(fileManager.uploader.getChunkDelay(), 100);
+	assert.equal(fileManager.uploader.getChunkDelay(10), 10);
+	assert.equal(fileManager.uploader.getChunkDelay(1000), 1000);
+	assert.equal(fileManager.uploader.getChunkDelay(9), 100);
+	assert.equal(fileManager.uploader.getChunkDelay(1001), 100);
 });
 
 test("the play order is read from the device before a new upload", async () => {

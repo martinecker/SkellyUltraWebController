@@ -81,19 +81,7 @@ function setup({
 	const logs = [];
 	const uploads = [];
 	const fileManager = {
-		chunkSizeLogs: 0,
 		autoChunkSize: () => 250,
-		getChunkSize() {
-			this.chunkSizeLogs += 1;
-			return 250;
-		},
-		getChunkDelay: () => 100,
-		getFilePickerData: () => ({
-			file: { name: "scream.wav" },
-			fileBytes: Uint8Array.of(1, 2),
-			originalBytes: Uint8Array.of(1, 2),
-			fileName: "scream.wav",
-		}),
 		async sendFile(bytes, name) {
 			uploads.push({ bytes, name });
 		},
@@ -106,6 +94,8 @@ function setup({
 		{ convertToDeviceMp3: convert },
 		(message) => logs.push(message),
 	);
+	// A picked local file
+	modal.picked = { file: { name: "scream.wav" }, bytes: Uint8Array.of(1, 2) };
 	return { modal, fileManager, logs, uploads };
 }
 
@@ -131,6 +121,15 @@ test("with Convert off the file goes as it is", async () => {
 	assert.deepEqual([...uploads[0].bytes], [1, 2]);
 });
 
+test("a reopened dialog forgets the last pick: Send uploads nothing", async () => {
+	const { modal, logs, uploads } = setup();
+	modal.open("add");
+	$("#sourceSelect").value = "local";
+	assert.equal(await modal.handleFileSend(), false);
+	assert.deepEqual(uploads, []);
+	assert.ok(logs.some((line) => line.includes("Pick a file first")));
+});
+
 test("replacing a non-.mp3 file with Convert on is refused", async () => {
 	const { modal, logs, uploads } = setup();
 	modal._mode = "replace";
@@ -153,9 +152,8 @@ test("replacing an .mp3 file with Convert on converts", async () => {
 	assert.deepEqual([...uploads[0].bytes], [9]);
 });
 
-test("the chunk size slider is filled without a chunk size log line", () => {
-	const { fileManager } = setup();
-	assert.equal(fileManager.chunkSizeLogs, 0);
+test("the chunk size slider is filled with the automatic chunk size", () => {
+	setup();
 	assert.equal($("#chunkSizeSlider").value, 250);
 });
 

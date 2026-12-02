@@ -134,15 +134,17 @@ Use the [Skelly Ultra REST Server](https://github.com/martinecker/SkellyUltra/tr
 
 ### Key Modules
 
+- `audio-converter.js`: Converts audio files to the device's MP3 format
 - `ble-manager.js`: Handles all Bluetooth Low Energy communication
 - `connection-manager.js`: Abstracts away direct BLE or REST server BLE proxy connections
 - `constants.js`: Commonly used constants for BLE protocol commands and responses and others
 - `edit-modal.js`: File editing interface logic
-- `file-manager.js`: Manages file transfers and audio conversion
+- `file-manager.js`: Manages the device's file list, play order, uploads and deletes
 - `protocol-parser.js`: Protocol parsing and command building
 - `rest-proxy.js`: Handles communication with the REST server used as BLE proxy
 - `state-manager.js`: Centralized application state
 - `transfer-modal.js`: File transfer and TTS interface logic
+- `upload.js`: The upload protocol, with lost-chunk handling and retries
 
 ## 🔐 Safety
 

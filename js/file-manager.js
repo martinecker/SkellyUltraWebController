@@ -1,121 +1,40 @@
 /**
  * File Manager
- * Handles file transfers, audio conversion, and file list management
+ * The device's file list and play order, uploads (with the protocol in
+ * upload.js), deleting, and restoring a file's settings after an overwrite
  */
 
 import {
 	APPLY_ALL_COMMAND_DELAY_MS,
-	AUDIO_CONFIG,
 	COMMANDS,
 	DEVICE_PROFILES,
 	LOG_CLASSES,
 	RESPONSES,
 	TIMEOUTS,
-	TRANSFER_CONFIG,
 } from "./constants.js";
 import { applyFileSettings, currentLightScene } from "./device-settings.js";
 import {
 	buildCommand,
 	buildFilenamePayload,
-	chunkToHex,
 	intToHex,
 	parsePlayOrder,
-	sleep,
 } from "./protocol.js";
+import { sendAndWait, Uploader } from "./upload.js";
 
 /**
- * The device's replies to chunks (BBC1) and to C2 (BBC2) during one upload
- * attempt, in arrival order
- */
-class TransferReports {
-	constructor(connection) {
-		this.chunkReports = []; // { lost, index }
-		this.ends = []; // failed byte of each BBC2
-		this.stop = connection.onNotification((hex) => {
-			if (hex.startsWith(RESPONSES.CHUNK_DROPPED)) {
-				this.chunkReports.push({
-					lost: parseInt(hex.slice(4, 6), 16),
-					index: parseInt(hex.slice(6, 10), 16),
-				});
-			} else if (hex.startsWith(RESPONSES.TRANSFER_END)) {
-				this.ends.push(parseInt(hex.slice(4, 6), 16));
-			}
-		});
-	}
-
-	takeChunkReports() {
-		return this.chunkReports.splice(0);
-	}
-
-	hasFailedEnd() {
-		return this.ends.some((failed) => failed !== 0);
-	}
-
-	/** The first failed BBC2, removed; null if there is none */
-	takeFailedEnd() {
-		const at = this.ends.findIndex((failed) => failed !== 0);
-		return at < 0 ? null : this.ends.splice(at, 1)[0];
-	}
-
-	/** The first BBC2, removed; null if there is none */
-	takeEnd() {
-		return this.ends.length > 0 ? this.ends.shift() : null;
-	}
-
-	/** Drop all buffered BBC2s */
-	clearEnds() {
-		this.ends.length = 0;
-	}
-}
-
-/** The device's loss reports (BBC1 lost = 1) during one upload attempt */
-export class LossTracker {
-	constructor() {
-		this.count = 0; // loss reports, repeats not counted
-		this.pending = null; // resend from here, not yet done
-		this.lastIndex = null; // index of the latest report
-		this.lastTime = 0;
-	}
-
-	/**
-	 * Take one BBC1. lost = 0 means no loss (the app ignores it too). A
-	 * repeat of the latest report within REPEAT_WINDOW_MS counts once, like
-	 * in the app.
-	 * @returns {boolean} whether it is a new loss report
-	 */
-	note(lost, index, now) {
-		if (lost === 0) {
-			return false;
-		}
-		if (
-			index === this.lastIndex &&
-			now - this.lastTime < TRANSFER_CONFIG.REPEAT_WINDOW_MS
-		) {
-			return false;
-		}
-		this.count += 1;
-		this.pending = index;
-		this.lastIndex = index;
-		this.lastTime = now;
-		return true;
-	}
-}
-
-/**
- * File Transfer and Management
+ * The device's files
  */
 export class FileManager {
 	constructor(bleManager, stateManager, logger, progressCallback = null) {
 		this.connection = bleManager;
 		this.state = stateManager;
 		this.log = logger;
-		this.onProgress = progressCallback;
-
-		// File picker state
-		this.lastPickedFile = null;
-		this.lastOriginalBytes = null;
-		this.lastFileBytes = null;
-		this.lastFileName = "";
+		this.uploader = new Uploader(
+			bleManager,
+			stateManager,
+			logger,
+			progressCallback,
+		);
 	}
 
 	/**
@@ -236,120 +155,12 @@ export class FileManager {
 	}
 
 	/**
-	 * Determine safe chunk size based on BLE MTU
-	 * @param {number|null} override - Optional override chunk size from user
-	 * @returns {number} Safe chunk size in bytes
-	 */
-	/**
-	 * The chunk size the MTU allows (a whole C1 frame fills one write, like
-	 * the app's), capped at the tested maximum; the default if the MTU is
-	 * unknown. Doesn't log, so the UI can show it.
-	 * @returns {number} Chunk size in bytes
+	 * Chunk size for an upload without an override, from the MTU (for the
+	 * transfer dialog's slider)
+	 * @returns {number}
 	 */
 	autoChunkSize() {
-		const mtu = this.connection.getMtuSize();
-		if (typeof mtu === "number" && mtu > 0) {
-			return Math.min(
-				mtu - TRANSFER_CONFIG.CHUNK_OVERHEAD,
-				TRANSFER_CONFIG.MAX_CHUNK_SIZE,
-			);
-		}
-		return TRANSFER_CONFIG.DEFAULT_CHUNK_SIZE;
-	}
-
-	getChunkSize(override = null) {
-		// If user has specified an override, use it
-		if (
-			override !== null &&
-			typeof override === "number" &&
-			override >= TRANSFER_CONFIG.MIN_CHUNK_SIZE &&
-			override <= TRANSFER_CONFIG.MAX_CHUNK_SIZE
-		) {
-			this.log(
-				`Using override chunk size: ${override} bytes`,
-				LOG_CLASSES.INFO,
-			);
-			return override;
-		}
-
-		const chunkSize = this.autoChunkSize();
-		const mtu = this.connection.getMtuSize();
-		this.log(
-			mtu > 0
-				? `Using MTU-based chunk size: ${chunkSize} bytes (MTU=${mtu})`
-				: `Using default chunk size: ${chunkSize} bytes (MTU unknown)`,
-			LOG_CLASSES.INFO,
-		);
-		return chunkSize;
-	}
-
-	/**
-	 * Send a command and wait for its reply
-	 * The wait starts before the send, since the reply can arrive before
-	 * send() returns (the REST proxy polls for it separately).
-	 * @param {Uint8Array} commandBytes - Command to send
-	 * @param {string} prefix - Reply prefix to wait for
-	 * @param {number} timeoutMs - Timeout in milliseconds
-	 * @returns {Promise<string>} - Reply hex string
-	 */
-	async sendAndWait(commandBytes, prefix, timeoutMs) {
-		const reply = this.connection.waitForResponse(prefix, timeoutMs);
-		try {
-			await this.connection.send(commandBytes);
-		} catch (error) {
-			reply.catch(() => {}); // It times out unanswered
-			throw error;
-		}
-		return reply;
-	}
-
-	/**
-	 * Throw if the device has no room for a file of this size, like the app
-	 * (D2 before C0). If the device doesn't answer, the upload goes ahead.
-	 * @param {number} size - File size in bytes
-	 * @returns {Promise<void>}
-	 */
-	async checkFreeSpace(size) {
-		let reply;
-		try {
-			reply = await this.sendAndWait(
-				buildCommand(COMMANDS.QUERY_CAPACITY, "", 8),
-				RESPONSES.CAPACITY,
-				TIMEOUTS.ACK,
-			);
-		} catch (error) {
-			this.log(
-				`Couldn't read the free space, uploading anyway: ${error.message}`,
-				LOG_CLASSES.WARNING,
-			);
-			return;
-		}
-		const freeKB = parseInt(reply.slice(4, 12), 16);
-		// The app divides by 1000. If the device's KB are 1024 bytes, that
-		// overestimates a little, which is safe.
-		const neededKB = Math.ceil(size / 1000);
-		if (neededKB >= freeKB) {
-			throw new Error(
-				`Not enough space on the device: the file needs ${neededKB} KB, ${freeKB} KB are free. Delete files to make room.`,
-			);
-		}
-	}
-
-	/**
-	 * Pause between chunks: the override if it's in range, else 100 ms
-	 * @param {number|null} override - Optional override from the user (ms)
-	 * @returns {number} Pause in ms
-	 */
-	getChunkDelay(override = null) {
-		if (
-			typeof override === "number" &&
-			override >= TRANSFER_CONFIG.MIN_CHUNK_DELAY_MS &&
-			override <= TRANSFER_CONFIG.MAX_CHUNK_DELAY_MS
-		) {
-			this.log(`Using override chunk delay: ${override} ms`, LOG_CLASSES.INFO);
-			return override;
-		}
-		return TRANSFER_CONFIG.CHUNK_DELAY_MS;
+		return this.uploader.autoChunkSize();
 	}
 
 	/**
@@ -360,8 +171,9 @@ export class FileManager {
 	 * @param {number|null} chunkDelayOverride - Optional pause between chunks (ms)
 	 * @returns {Promise<void>} Rejects without sending anything if another
 	 *   transfer is running (the device takes one at a time). A failure after
-	 *   the device accepted the upload sends C4 first. Failing to restore an
-	 *   overwritten file's settings doesn't fail the upload.
+	 *   the device accepted the upload sends C4 first (Uploader.upload).
+	 *   Failing to restore an overwritten file's settings doesn't fail the
+	 *   upload.
 	 */
 	async sendFile(
 		fileBytes,
@@ -385,10 +197,6 @@ export class FileManager {
 
 		this.state.startTransfer();
 
-		// Whether the device has an upload open (C0 accepted, not yet confirmed
-		// or cancelled), so a failure can close it with C4
-		const upload = { open: false };
-
 		try {
 			// A new file makes the device rewrite the play order, and it gets
 			// that wrong (it drops the first entry and lists the last one twice).
@@ -397,64 +205,12 @@ export class FileManager {
 				? null
 				: await this.readOrderedFileNames();
 
-			const size = fileBytes.length;
-			let chunkSize = this.getChunkSize(chunkSizeOverride); // Use dynamic chunk size based on MTU or override
-			const chunkDelay = this.getChunkDelay(chunkDelayOverride);
-
-			// Like the phone app: refuse a file the device has no room for.
-			// Overwrites are checked too.
-			await this.checkFreeSpace(size);
-
-			// === Phases 1-3: Start (C0), Data Chunks (C1), End (C2) ===
-			// If the device keeps losing chunks, start over with smaller ones
-			for (let attempt = 1; ; attempt++) {
-				if (
-					await this.sendOnce(
-						fileBytes,
-						fileName,
-						chunkSize,
-						chunkDelay,
-						upload,
-					)
-				) {
-					break;
-				}
-				if (attempt >= TRANSFER_CONFIG.MAX_ATTEMPTS) {
-					// Leave nothing open on the device
-					upload.open = false;
-					await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND, "", 8));
-					throw new Error(
-						`Transfer failed after ${attempt} attempts with smaller chunks`,
-					);
-				}
-				chunkSize = Math.max(
-					TRANSFER_CONFIG.MIN_CHUNK_SIZE,
-					Math.floor(chunkSize / 2),
-				);
-				this.log(
-					`Transfer failed, starting over with ${chunkSize}-byte chunks (retry ${attempt}/${TRANSFER_CONFIG.MAX_ATTEMPTS - 1})`,
-					LOG_CLASSES.WARNING,
-				);
-				upload.open = false;
-				await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND, "", 8));
-				await sleep(1000); // Give the device time to reset
-				this.checkTransferGoing();
-			}
-
-			// === Phase 4: Confirm Transfer (C3) ===
-			const { fullPayload: c3Payload } = buildFilenamePayload(fileName);
-			const c3Response = await this.sendAndWait(
-				buildCommand(COMMANDS.CONFIRM_FILE, c3Payload, 8),
-				RESPONSES.TRANSFER_CONFIRM,
-				TIMEOUTS.ACK,
+			await this.uploader.upload(
+				fileBytes,
+				fileName,
+				chunkSizeOverride,
+				chunkDelayOverride,
 			);
-			const c3Failed = parseInt(c3Response.slice(4, 6), 16);
-			if (c3Failed !== 0) {
-				throw new Error("Device failed to confirm transfer");
-			}
-			upload.open = false;
-
-			this.log("File transfer complete ✔", LOG_CLASSES.WARNING);
 
 			// If this was an overwrite, restore the previous light/movement/eye
 			// settings right away — the device resets them to default on upload.
@@ -496,16 +252,18 @@ export class FileManager {
 			}
 		} catch (error) {
 			this.log(`File send error: ${error.message}`, LOG_CLASSES.WARNING);
-			// Close the upload on the device, unless Cancel already did
-			if (upload.open && !this.state.transfer.cancel) {
-				await this.connection
-					.send(buildCommand(COMMANDS.CANCEL_SEND, "", 8))
-					.catch(() => {});
-			}
 			throw error;
 		} finally {
 			this.state.endTransfer();
 		}
+	}
+
+	/**
+	 * Cancel the upload that is running, if any
+	 * @returns {Promise<void>}
+	 */
+	cancelTransfer() {
+		return this.uploader.cancel();
 	}
 
 	/**
@@ -517,7 +275,8 @@ export class FileManager {
 	 */
 	async readOrderedFileNames() {
 		try {
-			const reply = await this.sendAndWait(
+			const reply = await sendAndWait(
+				this.connection,
 				buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8),
 				RESPONSES.FILE_ORDER,
 				TIMEOUTS.ORDER_QUERY,
@@ -530,241 +289,6 @@ export class FileManager {
 			);
 		}
 		return this.orderedFileNames();
-	}
-
-	/**
-	 * One upload attempt: C0, the chunks (C1) and C2, resending lost chunks
-	 * like the phone app (see TRANSFER_CONFIG.LOSS_WAIT_MS).
-	 * @param {{open: boolean}} upload - Set to open once the device accepts C0
-	 * @returns {Promise<boolean>} true once BBC2 says ok; false if the device
-	 *   kept losing chunks, so the caller starts over with smaller ones
-	 */
-	async sendOnce(fileBytes, fileName, chunkSize, chunkDelay, upload) {
-		const size = fileBytes.length;
-		const maxPackets = Math.ceil(size / chunkSize);
-		const { fullPayload: filenamePart } = buildFilenamePayload(fileName);
-		const c0Payload =
-			intToHex(size, 4) + intToHex(maxPackets, 2) + filenamePart;
-		const c0Response = await this.sendAndWait(
-			buildCommand(COMMANDS.START_SEND_DATA, c0Payload, 8),
-			RESPONSES.START_TRANSFER,
-			TIMEOUTS.ACK,
-		);
-		if (parseInt(c0Response.slice(4, 6), 16) !== 0) {
-			throw new Error("Device rejected transfer start");
-		}
-		upload.open = true;
-
-		// Only replies from this attempt count
-		const reports = new TransferReports(this.connection);
-		try {
-			// Resume from last written position if applicable
-			const c0Written = parseInt(c0Response.slice(6, 14), 16) || 0;
-			let index = Math.floor(c0Written / chunkSize);
-			if (index > 0) {
-				this.log(
-					`Resuming at chunk ${index} (written=${c0Written})`,
-					LOG_CLASSES.WARNING,
-				);
-			}
-
-			const losses = new LossTracker();
-			let failedEnds = 0;
-			for (;;) {
-				const sent = await this.sendChunks(
-					reports,
-					losses,
-					fileBytes,
-					index,
-					chunkSize,
-					chunkDelay,
-				);
-				if (!sent) {
-					return false;
-				}
-
-				// Unless the device already ended it while chunks were being sent
-				let failed = reports.takeFailedEnd();
-				if (failed === null) {
-					await this.connection.send(
-						buildCommand(COMMANDS.END_SEND_DATA, "", 8),
-					);
-					failed = await this.waitForEnd(reports);
-				}
-				if (failed === 0) {
-					return true;
-				}
-
-				// Like the app: resend from the last lost chunk. Without a loss
-				// report nobody knows what is missing, so all of it.
-				failedEnds += 1;
-				this.noteChunkReports(reports, losses);
-				index = losses.lastIndex ?? 0;
-				this.log(
-					`Device reported the transfer failed (${failedEnds}/${TRANSFER_CONFIG.MAX_FAILED_ENDS}); resending from chunk ${index}`,
-					LOG_CLASSES.WARNING,
-				);
-				if (failedEnds >= TRANSFER_CONFIG.MAX_FAILED_ENDS) {
-					return false;
-				}
-				losses.pending = index;
-				index = await this.waitOutLosses(reports, losses);
-				if (index === null) {
-					return false;
-				}
-				// A BBC2 still buffered now answers an earlier C2 (e.g. one that
-				// crossed an early failed BBC2); don't take it for this round's
-				reports.clearEnds();
-			}
-		} finally {
-			reports.stop();
-		}
-	}
-
-	/**
-	 * Send chunks from index on, going back after a loss report. Stops early
-	 * when the device ends the transfer as failed (left for the caller).
-	 * @returns {Promise<boolean>} false after more than MAX_LOSSES losses
-	 */
-	async sendChunks(reports, losses, fileBytes, index, chunkSize, chunkDelay) {
-		const maxPackets = Math.ceil(fileBytes.length / chunkSize);
-		for (;;) {
-			this.checkTransferGoing();
-
-			if (reports.hasFailedEnd()) {
-				this.log(
-					`Device ended the transfer at chunk ${index} of ${maxPackets}`,
-					LOG_CLASSES.WARNING,
-				);
-				return true;
-			}
-
-			this.noteChunkReports(reports, losses);
-			if (losses.pending !== null) {
-				const resume = await this.waitOutLosses(reports, losses);
-				if (resume === null) {
-					return false;
-				}
-				index = resume;
-				continue;
-			}
-
-			if (index >= maxPackets) {
-				return true;
-			}
-
-			const dataHex = chunkToHex(fileBytes, index * chunkSize, chunkSize);
-			await this.connection.send(
-				buildCommand(COMMANDS.SEND_DATA_CHUNK, intToHex(index, 2) + dataHex, 0),
-			);
-			index += 1;
-
-			if (this.onProgress) {
-				this.onProgress(index, maxPackets);
-			}
-
-			await sleep(chunkDelay);
-		}
-	}
-
-	/**
-	 * Note the BBC1s received so far
-	 * @returns {boolean} whether one was a new loss report
-	 */
-	noteChunkReports(reports, losses) {
-		let found = false;
-		for (const { lost, index } of reports.takeChunkReports()) {
-			if (losses.note(lost, index, Date.now())) {
-				found = true;
-				this.log(
-					`Device lost chunk ${index} (loss ${losses.count}/${TRANSFER_CONFIG.MAX_LOSSES})`,
-					LOG_CLASSES.WARNING,
-				);
-			}
-		}
-		return found;
-	}
-
-	/**
-	 * Pause after a loss like the app: LOSS_WAIT_MS + RESUME_WAIT_MS after
-	 * the latest new loss report
-	 * @returns {Promise<number|null>} the chunk to resend from; null after
-	 *   more than MAX_LOSSES loss reports
-	 */
-	async waitOutLosses(reports, losses) {
-		const pause = TRANSFER_CONFIG.LOSS_WAIT_MS + TRANSFER_CONFIG.RESUME_WAIT_MS;
-		let resumeAt = Date.now() + pause;
-		for (;;) {
-			if (losses.count > TRANSFER_CONFIG.MAX_LOSSES) {
-				this.log(
-					`Device lost ${losses.count} chunks; giving up`,
-					LOG_CLASSES.WARNING,
-				);
-				return null;
-			}
-			this.checkTransferGoing();
-			const remaining = resumeAt - Date.now();
-			if (remaining <= 0) {
-				break;
-			}
-			await sleep(Math.min(100, remaining));
-			if (this.noteChunkReports(reports, losses)) {
-				resumeAt = Date.now() + pause;
-			}
-		}
-		const index = losses.pending ?? 0;
-		losses.pending = null;
-		this.log(`Resending from chunk ${index}`, LOG_CLASSES.WARNING);
-		return index;
-	}
-
-	/**
-	 * Wait for the BBC2 that answers C2
-	 * @returns {Promise<number>} its failed byte
-	 */
-	async waitForEnd(reports) {
-		const deadline = Date.now() + TIMEOUTS.FILE_TRANSFER;
-		for (;;) {
-			const failed = reports.takeEnd();
-			if (failed !== null) {
-				return failed;
-			}
-			this.checkTransferGoing();
-			if (Date.now() >= deadline) {
-				throw new Error("Timeout waiting for transfer end acknowledgment");
-			}
-			await sleep(50);
-		}
-	}
-
-	/** Throw if the upload was cancelled or the connection is gone */
-	checkTransferGoing() {
-		if (!this.connection.isConnected()) {
-			throw new Error("Disconnected during transfer");
-		}
-		if (this.state.transfer.cancel) {
-			throw new Error("Transfer cancelled");
-		}
-	}
-
-	/**
-	 * Cancel ongoing transfer
-	 * @returns {Promise<void>}
-	 */
-	async cancelTransfer() {
-		if (!this.state.transfer.inProgress) {
-			return;
-		}
-
-		this.state.cancelTransfer();
-
-		if (this.connection.isConnected()) {
-			try {
-				await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND, "", 8));
-			} catch (error) {
-				this.log(`Cancel command error: ${error.message}`, LOG_CLASSES.WARNING);
-			}
-		}
 	}
 
 	/**
@@ -987,7 +511,8 @@ export class FileManager {
 			`Delete request (C7) serial=${serial} cluster=${cluster}`,
 			LOG_CLASSES.WARNING,
 		);
-		const reply = await this.sendAndWait(
+		const reply = await sendAndWait(
+			this.connection,
 			buildCommand(COMMANDS.DELETE_FILE, payload, 8),
 			RESPONSES.DELETE_FILE,
 			TIMEOUTS.ACK,
@@ -1063,255 +588,5 @@ export class FileManager {
 		// Query the new order from device
 		this.log("Querying updated file order...", LOG_CLASSES.INFO);
 		await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8));
-	}
-
-	/**
-	 * Store file picker data
-	 * @param {File} file - Selected file
-	 * @param {Uint8Array} originalBytes - Original file bytes
-	 * @param {Uint8Array} processedBytes - Processed file bytes (may be converted)
-	 * @param {string} fileName - Final filename
-	 */
-	storeFilePickerData(file, originalBytes, processedBytes, fileName) {
-		this.lastPickedFile = file;
-		this.lastOriginalBytes = originalBytes;
-		this.lastFileBytes = processedBytes;
-		this.lastFileName = fileName;
-	}
-
-	/**
-	 * Get stored file data
-	 * @returns {Object} - {file, originalBytes, fileBytes, fileName}
-	 */
-	getFilePickerData() {
-		return {
-			file: this.lastPickedFile,
-			originalBytes: this.lastOriginalBytes,
-			fileBytes: this.lastFileBytes,
-			fileName: this.lastFileName,
-		};
-	}
-
-	/**
-	 * Clear file picker data
-	 */
-	clearFilePickerData() {
-		this.lastPickedFile = null;
-		this.lastOriginalBytes = null;
-		this.lastFileBytes = null;
-		this.lastFileName = "";
-	}
-}
-
-/**
- * Audio Converter
- * Handles audio file conversion to device-compatible format
- */
-export class AudioConverter {
-	constructor(logger) {
-		this.log = logger;
-	}
-
-	/**
-	 * Get audio duration from file
-	 * @param {File} file - Audio file
-	 * @returns {Promise<number|null>} - Duration in seconds or null
-	 */
-	async getAudioDuration(file) {
-		// Try HTML audio element first (fast)
-		try {
-			const duration = await this.getDurationViaAudioElement(file);
-			if (duration) return duration;
-		} catch (_error) {
-			// Fall through to Web Audio API
-		}
-
-		// Fallback: decode with Web Audio API
-		try {
-			return await this.getDurationViaWebAudio(file);
-		} catch (error) {
-			this.log(
-				`Failed to get audio duration: ${error.message}`,
-				LOG_CLASSES.WARNING,
-			);
-			return null;
-		}
-	}
-
-	/**
-	 * Get duration via HTML audio element
-	 * @private
-	 */
-	getDurationViaAudioElement(file) {
-		return new Promise((resolve, reject) => {
-			const url = URL.createObjectURL(file);
-			const audio = new Audio();
-			audio.preload = "metadata";
-
-			audio.onloadedmetadata = () => {
-				const duration = audio.duration;
-				URL.revokeObjectURL(url);
-				if (Number.isFinite(duration) && duration > 0) {
-					resolve(duration);
-				} else {
-					reject(new Error("Non-finite duration"));
-				}
-			};
-
-			audio.onerror = () => {
-				URL.revokeObjectURL(url);
-				reject(new Error("Audio element failed"));
-			};
-
-			audio.src = url;
-		});
-	}
-
-	/**
-	 * Get duration via Web Audio API
-	 * @private
-	 */
-	async getDurationViaWebAudio(file) {
-		const buffer = await file.arrayBuffer();
-		const AudioContext = window.AudioContext || window.webkitAudioContext;
-		if (!AudioContext) {
-			throw new Error("Web Audio API not supported");
-		}
-
-		const context = new AudioContext();
-		const audioBuffer = await context.decodeAudioData(buffer.slice(0));
-		context.close?.();
-
-		return audioBuffer?.duration ?? null;
-	}
-
-	/**
-	 * Convert audio file to device-compatible MP3
-	 * @param {File} file - Source audio file
-	 * @param {number} kbps - Target bitrate
-	 * @returns {Promise<{u8: Uint8Array, name: string}>}
-	 */
-	async convertToDeviceMp3(file, kbps = AUDIO_CONFIG.DEFAULT_MP3_KBPS) {
-		if (typeof lamejs === "undefined" || !lamejs.Mp3Encoder) {
-			throw new Error("MP3 encoder library (lamejs) not loaded");
-		}
-
-		// Decode audio
-		const buffer = await file.arrayBuffer();
-		const AudioContext = window.AudioContext || window.webkitAudioContext;
-		if (!AudioContext) {
-			throw new Error("Web Audio API not supported");
-		}
-
-		const context = new AudioContext();
-		const audioBuffer = await context.decodeAudioData(buffer.slice(0));
-		context.close?.();
-
-		// Downmix to mono
-		const monoData = this.downmixToMono(audioBuffer);
-
-		// Resample to target rate
-		const resampledData = this.resampleLinear(
-			monoData,
-			audioBuffer.sampleRate,
-			AUDIO_CONFIG.TARGET_SAMPLE_RATE,
-		);
-
-		// Convert to 16-bit PCM
-		const pcm16 = this.floatTo16BitPCM(resampledData);
-
-		// Encode to MP3
-		const encoder = new lamejs.Mp3Encoder(
-			AUDIO_CONFIG.TARGET_CHANNELS,
-			AUDIO_CONFIG.TARGET_SAMPLE_RATE,
-			kbps | 0 || AUDIO_CONFIG.DEFAULT_MP3_KBPS,
-		);
-
-		const blockSize = AUDIO_CONFIG.MP3_ENCODE_BLOCK_SIZE;
-		const mp3Parts = [];
-
-		for (let i = 0; i < pcm16.length; i += blockSize) {
-			const chunk = pcm16.subarray(i, Math.min(i + blockSize, pcm16.length));
-			const mp3Data = encoder.encodeBuffer(chunk);
-			if (mp3Data?.length) {
-				mp3Parts.push(mp3Data);
-			}
-		}
-
-		const endData = encoder.flush();
-		if (endData?.length) {
-			mp3Parts.push(endData);
-		}
-
-		// Create output
-		const mp3Blob = new Blob(mp3Parts, { type: "audio/mpeg" });
-		const u8 = new Uint8Array(await mp3Blob.arrayBuffer());
-		const outputName = `${(file.name || "audio").replace(/\.\w+$/i, "")}.mp3`;
-
-		return { u8, name: outputName };
-	}
-
-	/**
-	 * Downmix audio to mono
-	 * @private
-	 */
-	downmixToMono(audioBuffer) {
-		if (audioBuffer.numberOfChannels === 1) {
-			return new Float32Array(audioBuffer.getChannelData(0));
-		}
-
-		const length = audioBuffer.length;
-		const output = new Float32Array(length);
-		const channelCount = audioBuffer.numberOfChannels;
-
-		for (let ch = 0; ch < channelCount; ch++) {
-			const channelData = audioBuffer.getChannelData(ch);
-			for (let i = 0; i < length; i++) {
-				output[i] += channelData[i];
-			}
-		}
-
-		for (let i = 0; i < length; i++) {
-			output[i] /= channelCount;
-		}
-
-		return output;
-	}
-
-	/**
-	 * Resample audio using linear interpolation
-	 * @private
-	 */
-	resampleLinear(sourceData, sourceRate, targetRate) {
-		if (sourceRate === targetRate) {
-			return sourceData;
-		}
-
-		const ratio = sourceRate / targetRate;
-		const targetLength = Math.max(1, Math.round(sourceData.length / ratio));
-		const output = new Float32Array(targetLength);
-
-		for (let i = 0; i < targetLength; i++) {
-			const position = i * ratio;
-			const i0 = Math.floor(position);
-			const i1 = Math.min(i0 + 1, sourceData.length - 1);
-			const t = position - i0;
-			output[i] = (1 - t) * sourceData[i0] + t * sourceData[i1];
-		}
-
-		return output;
-	}
-
-	/**
-	 * Convert float32 PCM to 16-bit PCM
-	 * @private
-	 */
-	floatTo16BitPCM(float32Array) {
-		const output = new Int16Array(float32Array.length);
-		for (let i = 0; i < float32Array.length; i++) {
-			const sample = Math.max(-1, Math.min(1, float32Array[i]));
-			output[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
-		}
-		return output;
 	}
 }

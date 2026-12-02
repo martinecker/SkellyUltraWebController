@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-02T15:11:42.379563
+ * Generated: 2026-12-02T15:26:20.737540
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -18,7 +18,9 @@
  *   - js/ble-manager.js
  *   - js/rest-proxy.js
  *   - js/connection-manager.js
+ *   - js/upload.js
  *   - js/file-manager.js
+ *   - js/audio-converter.js
  *   - js/protocol-parser.js
  *   - js/edit-modal.js
  *   - js/transfer-modal.js
@@ -2894,12 +2896,36 @@ class ConnectionManager {
 }
 
   // ============================================================
-  // File Manager (js/file-manager.js)
+  // Upload (js/upload.js)
   // ============================================================
 /**
- * File Manager
- * Handles file transfers, audio conversion, and file list management
+ * Upload protocol: free space (D2), start (C0), chunks (C1), end (C2),
+ * confirm (C3) and cancel (C4), with the phone app's handling of lost
+ * chunks and retries with smaller chunks. See PROTOCOL.md in the Home
+ * Assistant integration repo.
  */
+
+/**
+ * Send a command and wait for its reply. The wait starts before the send,
+ * since the reply can arrive before send() returns (the REST proxy polls
+ * for it separately).
+ * @param {ConnectionManager} connection
+ * @param {Uint8Array} commandBytes - Command to send
+ * @param {string} prefix - Reply prefix to wait for
+ * @param {number} timeoutMs - Timeout in milliseconds
+ * @returns {Promise<string>} - Reply hex string
+ */
+async function sendAndWait(connection, commandBytes, prefix, timeoutMs) {
+	const reply = connection.waitForResponse(prefix, timeoutMs);
+	try {
+		await connection.send(commandBytes);
+	} catch (error) {
+		reply.catch(() => {}); // It times out unanswered
+		throw error;
+	}
+
+	return reply;
+}
 
 /**
  * The device's replies to chunks (BBC1) and to C2 (BBC2) during one upload
@@ -2980,144 +3006,23 @@ class LossTracker {
 }
 
 /**
- * File Transfer and Management
+ * Uploads files to the device, one at a time
  */
-class FileManager {
-	constructor(bleManager, stateManager, logger, progressCallback = null) {
-		this.connection = bleManager;
+class Uploader {
+	/**
+	 * @param {ConnectionManager} connection
+	 * @param {StateManager} stateManager - Its transfer state says whether
+	 *   the upload was cancelled
+	 * @param {Function} logger
+	 * @param {Function|null} progressCallback - (chunksSent, chunkCount)
+	 */
+	constructor(connection, stateManager, logger, progressCallback = null) {
+		this.connection = connection;
 		this.state = stateManager;
 		this.log = logger;
 		this.onProgress = progressCallback;
-
-		// File picker state
-		this.lastPickedFile = null;
-		this.lastOriginalBytes = null;
-		this.lastFileBytes = null;
-		this.lastFileName = "";
 	}
 
-	/**
-	 * Start fetching file list from device
-	 * @returns {Promise<void>}
-	 */
-	async refreshFileList() {
-		if (!this.connection.isConnected()) {
-			this.log("Not connected — cannot refresh files.", LOG_CLASSES.WARNING);
-			return;
-		}
-
-		// Clear old list and start fresh
-		this.state.resetFiles();
-		this.state.updateFilesMetadata({ activeFetch: true });
-
-		// Set timeout for no response, or an incomplete list (e.g. device-reported
-		// count doesn't match the entries it actually sends) — either way, stop
-		// waiting so the UI doesn't spin forever. Set before sending, since the
-		// whole list can arrive before send() returns.
-		const timer = setTimeout(() => {
-			if (this.state.files.activeFetch && !this.state.isFileListComplete()) {
-				const received = this.state.files.items.size;
-				const expected = this.state.files.expected;
-				this.state.updateFilesMetadata({ activeFetch: false });
-				if (received > 0) {
-					this.log(
-						`File list incomplete: received ${received} of ${expected} (timeout). Showing partial list.`,
-						LOG_CLASSES.WARNING,
-					);
-				} else {
-					this.log("No file info received (timeout).", LOG_CLASSES.WARNING);
-				}
-			}
-		}, TIMEOUTS.FILE_LIST);
-		this.state.updateFilesMetadata({ fetchTimer: timer });
-
-		try {
-			await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_LIST, "", 8));
-		} catch (error) {
-			this.log(
-				`Couldn't ask for the file list: ${error.message}`,
-				LOG_CLASSES.WARNING,
-			);
-			this.endFetch();
-		}
-	}
-
-	/**
-	 * The device sent its play order (BBD1): that completes a file list
-	 * refresh, if one is running
-	 */
-	orderArrived() {
-		if (this.state.files.activeFetch) {
-			this.endFetch();
-		}
-	}
-
-	/**
-	 * End the refresh: stop its timeout and enable the file list again
-	 */
-	endFetch() {
-		clearTimeout(this.state.files.fetchTimer);
-		this.state.updateFilesMetadata({ activeFetch: false, fetchTimer: null });
-	}
-
-	/**
-	 * Check if file list is complete and trigger follow-up queries. Called
-	 * for every file info (BBD0); asks for capacity and play order once.
-	 * Never throws: the parser calls it without waiting.
-	 */
-	async finalizeFilesIfDone() {
-		const files = this.state.files;
-		if (!files.activeFetch || !files.expected || files.orderRequested) {
-			return;
-		}
-		if (!this.state.isFileListComplete()) {
-			return;
-		}
-
-		// Keep activeFetch true - the play order (BBD1) ends the refresh. If
-		// it doesn't come, end it after FILE_ORDER so the list isn't stuck.
-		clearTimeout(files.fetchTimer);
-		const timer = setTimeout(() => {
-			if (this.state.files.activeFetch) {
-				this.log(
-					"No play order received (timeout). Showing the list without it.",
-					LOG_CLASSES.WARNING,
-				);
-				this.endFetch();
-			}
-		}, TIMEOUTS.FILE_ORDER);
-		this.state.updateFilesMetadata({
-			lastRefresh: new Date(),
-			fetchTimer: timer,
-			orderRequested: true,
-		});
-
-		// Update the received file count
-		const filesReceived = files.items.size;
-		this.state.updateDevice({ filesReceived });
-
-		this.log("File list complete ✔", LOG_CLASSES.WARNING);
-
-		// Send follow-up queries - order response will trigger UI update
-		try {
-			await this.connection.send(buildCommand(COMMANDS.QUERY_CAPACITY, "", 8));
-			await this.connection.send(
-				buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8),
-			);
-		} catch (error) {
-			this.log(
-				`Couldn't ask for the play order: ${error.message}`,
-				LOG_CLASSES.WARNING,
-			);
-			this.endFetch();
-		}
-	}
-
-	/**
-	 * Determine safe chunk size based on BLE MTU
-	 * @param {number|null} override - Optional override chunk size from user
-	 * @returns {number} Safe chunk size in bytes
-	 */
 	/**
 	 * The chunk size the MTU allows (a whole C1 frame fills one write, like
 	 * the app's), capped at the tested maximum; the default if the MTU is
@@ -3135,6 +3040,11 @@ class FileManager {
 		return TRANSFER_CONFIG.DEFAULT_CHUNK_SIZE;
 	}
 
+	/**
+	 * Determine safe chunk size based on BLE MTU
+	 * @param {number|null} override - Optional override chunk size from user
+	 * @returns {number} Safe chunk size in bytes
+	 */
 	getChunkSize(override = null) {
 		// If user has specified an override, use it
 		if (
@@ -3162,23 +3072,20 @@ class FileManager {
 	}
 
 	/**
-	 * Send a command and wait for its reply
-	 * The wait starts before the send, since the reply can arrive before
-	 * send() returns (the REST proxy polls for it separately).
-	 * @param {Uint8Array} commandBytes - Command to send
-	 * @param {string} prefix - Reply prefix to wait for
-	 * @param {number} timeoutMs - Timeout in milliseconds
-	 * @returns {Promise<string>} - Reply hex string
+	 * Pause between chunks: the override if it's in range, else 100 ms
+	 * @param {number|null} override - Optional override from the user (ms)
+	 * @returns {number} Pause in ms
 	 */
-	async sendAndWait(commandBytes, prefix, timeoutMs) {
-		const reply = this.connection.waitForResponse(prefix, timeoutMs);
-		try {
-			await this.connection.send(commandBytes);
-		} catch (error) {
-			reply.catch(() => {}); // It times out unanswered
-			throw error;
+	getChunkDelay(override = null) {
+		if (
+			typeof override === "number" &&
+			override >= TRANSFER_CONFIG.MIN_CHUNK_DELAY_MS &&
+			override <= TRANSFER_CONFIG.MAX_CHUNK_DELAY_MS
+		) {
+			this.log(`Using override chunk delay: ${override} ms`, LOG_CLASSES.INFO);
+			return override;
 		}
-		return reply;
+		return TRANSFER_CONFIG.CHUNK_DELAY_MS;
 	}
 
 	/**
@@ -3190,7 +3097,8 @@ class FileManager {
 	async checkFreeSpace(size) {
 		let reply;
 		try {
-			reply = await this.sendAndWait(
+			reply = await sendAndWait(
+				this.connection,
 				buildCommand(COMMANDS.QUERY_CAPACITY, "", 8),
 				RESPONSES.CAPACITY,
 				TIMEOUTS.ACK,
@@ -3214,69 +3122,25 @@ class FileManager {
 	}
 
 	/**
-	 * Pause between chunks: the override if it's in range, else 100 ms
-	 * @param {number|null} override - Optional override from the user (ms)
-	 * @returns {number} Pause in ms
-	 */
-	getChunkDelay(override = null) {
-		if (
-			typeof override === "number" &&
-			override >= TRANSFER_CONFIG.MIN_CHUNK_DELAY_MS &&
-			override <= TRANSFER_CONFIG.MAX_CHUNK_DELAY_MS
-		) {
-			this.log(`Using override chunk delay: ${override} ms`, LOG_CLASSES.INFO);
-			return override;
-		}
-		return TRANSFER_CONFIG.CHUNK_DELAY_MS;
-	}
-
-	/**
-	 * Upload file to device
+	 * Upload a file: D2 (free space), then C0, the chunks (C1) and C2,
+	 * starting over with smaller chunks if the device keeps losing them, then
+	 * C3. Doesn't check whether another transfer runs (FileManager.sendFile
+	 * does).
 	 * @param {Uint8Array} fileBytes - File data
-	 * @param {string} fileName - Target filename
-	 * @param {number|null} chunkSizeOverride - Optional chunk size override
-	 * @param {number|null} chunkDelayOverride - Optional pause between chunks (ms)
-	 * @returns {Promise<void>} Rejects without sending anything if another
-	 *   transfer is running (the device takes one at a time). A failure after
-	 *   the device accepted the upload sends C4 first. Failing to restore an
-	 *   overwritten file's settings doesn't fail the upload.
+	 * @param {string} fileName - Name on the device
+	 * @param {number|null} chunkSizeOverride - Chunk size the user asked for
+	 * @param {number|null} chunkDelayOverride - Pause between chunks (ms)
+	 * @returns {Promise<void>} Rejects on failure; if the device had accepted
+	 *   the upload, C4 closes it first (unless Cancel already did)
 	 */
-	async sendFile(
-		fileBytes,
-		fileName,
-		chunkSizeOverride = null,
-		chunkDelayOverride = null,
-	) {
-		if (!this.connection.isConnected()) {
-			this.log("Not connected — cannot send file.", LOG_CLASSES.WARNING);
-			throw new Error("Device not connected");
-		}
-		if (this.state.transfer.inProgress) {
-			this.log("A transfer is already running.", LOG_CLASSES.WARNING);
-			throw new Error("A transfer is already running");
-		}
-
-		// If this upload overwrites an existing file, the device resets that
-		// file's light/movement/eye settings to default. Capture them now so
-		// they can be restored once the new upload lands.
-		const existingFile = this.state.hasFileName(fileName);
-
-		this.state.startTransfer();
-
+	async upload(fileBytes, fileName, chunkSizeOverride, chunkDelayOverride) {
 		// Whether the device has an upload open (C0 accepted, not yet confirmed
 		// or cancelled), so a failure can close it with C4
 		const upload = { open: false };
 
 		try {
-			// A new file makes the device rewrite the play order, and it gets
-			// that wrong (it drops the first entry and lists the last one twice).
-			// Remember the order by name, so it can be put right afterwards.
-			const previousOrderNames = existingFile
-				? null
-				: await this.readOrderedFileNames();
-
 			const size = fileBytes.length;
-			let chunkSize = this.getChunkSize(chunkSizeOverride); // Use dynamic chunk size based on MTU or override
+			let chunkSize = this.getChunkSize(chunkSizeOverride);
 			const chunkDelay = this.getChunkDelay(chunkDelayOverride);
 
 			// Like the phone app: refuse a file the device has no room for.
@@ -3321,7 +3185,8 @@ class FileManager {
 
 			// === Phase 4: Confirm Transfer (C3) ===
 			const { fullPayload: c3Payload } = buildFilenamePayload(fileName);
-			const c3Response = await this.sendAndWait(
+			const c3Response = await sendAndWait(
+				this.connection,
 				buildCommand(COMMANDS.CONFIRM_FILE, c3Payload, 8),
 				RESPONSES.TRANSFER_CONFIRM,
 				TIMEOUTS.ACK,
@@ -3333,47 +3198,7 @@ class FileManager {
 			upload.open = false;
 
 			this.log("File transfer complete ✔", LOG_CLASSES.WARNING);
-
-			// If this was an overwrite, restore the previous light/movement/eye
-			// settings right away — the device resets them to default on upload.
-			// The upload itself is done, so a failure here only gets logged.
-			if (existingFile) {
-				try {
-					await this.restoreFileSettings(
-						existingFile.cluster,
-						fileName,
-						existingFile,
-					);
-				} catch (error) {
-					this.log(
-						`Failed to restore the file's settings: ${error.message}`,
-						LOG_CLASSES.WARNING,
-					);
-				}
-			}
-
-			// Refresh file list
-			this.refreshFileList();
-
-			if (previousOrderNames) {
-				await this.putNewFileFirst(fileName, previousOrderNames);
-			}
-
-			// Verify the restored settings actually stuck, since these are
-			// unacknowledged writes the device can silently drop.
-			if (existingFile) {
-				const updatedFile = await this.waitForFileByName(fileName);
-				if (updatedFile) {
-					this.verifyRestoredSettings(existingFile, updatedFile);
-				} else {
-					this.log(
-						"Could not verify restored settings — file not found after refresh.",
-						LOG_CLASSES.WARNING,
-					);
-				}
-			}
 		} catch (error) {
-			this.log(`File send error: ${error.message}`, LOG_CLASSES.WARNING);
 			// Close the upload on the device, unless Cancel already did
 			if (upload.open && !this.state.transfer.cancel) {
 				await this.connection
@@ -3381,33 +3206,7 @@ class FileManager {
 					.catch(() => {});
 			}
 			throw error;
-		} finally {
-			this.state.endTransfer();
 		}
-	}
-
-	/**
-	 * Ask the device for its play order (D1) and return the enabled file names
-	 * in that order. The cached order can be stale (another app or Skelly
-	 * session may have changed it), so it is only used if the device doesn't
-	 * answer.
-	 * @returns {Promise<string[]|null>} null if no play order is known
-	 */
-	async readOrderedFileNames() {
-		try {
-			const reply = await this.sendAndWait(
-				buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8),
-				RESPONSES.FILE_ORDER,
-				TIMEOUTS.ORDER_QUERY,
-			);
-			this.state.updateDevice({ order: parsePlayOrder(reply) });
-		} catch (error) {
-			this.log(
-				`No play order from the device (${error.message}); using the last one read.`,
-				LOG_CLASSES.WARNING,
-			);
-		}
-		return this.orderedFileNames();
 	}
 
 	/**
@@ -3423,7 +3222,8 @@ class FileManager {
 		const { fullPayload: filenamePart } = buildFilenamePayload(fileName);
 		const c0Payload =
 			intToHex(size, 4) + intToHex(maxPackets, 2) + filenamePart;
-		const c0Response = await this.sendAndWait(
+		const c0Response = await sendAndWait(
+			this.connection,
 			buildCommand(COMMANDS.START_SEND_DATA, c0Payload, 8),
 			RESPONSES.START_TRANSFER,
 			TIMEOUTS.ACK,
@@ -3626,10 +3426,11 @@ class FileManager {
 	}
 
 	/**
-	 * Cancel ongoing transfer
+	 * Cancel the upload that is running, if any: the attempt stops at its
+	 * next step, and C4 tells the device
 	 * @returns {Promise<void>}
 	 */
-	async cancelTransfer() {
+	async cancel() {
 		if (!this.state.transfer.inProgress) {
 			return;
 		}
@@ -3643,6 +3444,286 @@ class FileManager {
 				this.log(`Cancel command error: ${error.message}`, LOG_CLASSES.WARNING);
 			}
 		}
+	}
+}
+
+  // ============================================================
+  // File Manager (js/file-manager.js)
+  // ============================================================
+/**
+ * File Manager
+ * The device's file list and play order, uploads (with the protocol in
+ * upload.js), deleting, and restoring a file's settings after an overwrite
+ */
+
+/**
+ * The device's files
+ */
+class FileManager {
+	constructor(bleManager, stateManager, logger, progressCallback = null) {
+		this.connection = bleManager;
+		this.state = stateManager;
+		this.log = logger;
+		this.uploader = new Uploader(
+			bleManager,
+			stateManager,
+			logger,
+			progressCallback,
+		);
+	}
+
+	/**
+	 * Start fetching file list from device
+	 * @returns {Promise<void>}
+	 */
+	async refreshFileList() {
+		if (!this.connection.isConnected()) {
+			this.log("Not connected — cannot refresh files.", LOG_CLASSES.WARNING);
+			return;
+		}
+
+		// Clear old list and start fresh
+		this.state.resetFiles();
+		this.state.updateFilesMetadata({ activeFetch: true });
+
+		// Set timeout for no response, or an incomplete list (e.g. device-reported
+		// count doesn't match the entries it actually sends) — either way, stop
+		// waiting so the UI doesn't spin forever. Set before sending, since the
+		// whole list can arrive before send() returns.
+		const timer = setTimeout(() => {
+			if (this.state.files.activeFetch && !this.state.isFileListComplete()) {
+				const received = this.state.files.items.size;
+				const expected = this.state.files.expected;
+				this.state.updateFilesMetadata({ activeFetch: false });
+				if (received > 0) {
+					this.log(
+						`File list incomplete: received ${received} of ${expected} (timeout). Showing partial list.`,
+						LOG_CLASSES.WARNING,
+					);
+				} else {
+					this.log("No file info received (timeout).", LOG_CLASSES.WARNING);
+				}
+			}
+		}, TIMEOUTS.FILE_LIST);
+		this.state.updateFilesMetadata({ fetchTimer: timer });
+
+		try {
+			await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_LIST, "", 8));
+		} catch (error) {
+			this.log(
+				`Couldn't ask for the file list: ${error.message}`,
+				LOG_CLASSES.WARNING,
+			);
+			this.endFetch();
+		}
+	}
+
+	/**
+	 * The device sent its play order (BBD1): that completes a file list
+	 * refresh, if one is running
+	 */
+	orderArrived() {
+		if (this.state.files.activeFetch) {
+			this.endFetch();
+		}
+	}
+
+	/**
+	 * End the refresh: stop its timeout and enable the file list again
+	 */
+	endFetch() {
+		clearTimeout(this.state.files.fetchTimer);
+		this.state.updateFilesMetadata({ activeFetch: false, fetchTimer: null });
+	}
+
+	/**
+	 * Check if file list is complete and trigger follow-up queries. Called
+	 * for every file info (BBD0); asks for capacity and play order once.
+	 * Never throws: the parser calls it without waiting.
+	 */
+	async finalizeFilesIfDone() {
+		const files = this.state.files;
+		if (!files.activeFetch || !files.expected || files.orderRequested) {
+			return;
+		}
+		if (!this.state.isFileListComplete()) {
+			return;
+		}
+
+		// Keep activeFetch true - the play order (BBD1) ends the refresh. If
+		// it doesn't come, end it after FILE_ORDER so the list isn't stuck.
+		clearTimeout(files.fetchTimer);
+		const timer = setTimeout(() => {
+			if (this.state.files.activeFetch) {
+				this.log(
+					"No play order received (timeout). Showing the list without it.",
+					LOG_CLASSES.WARNING,
+				);
+				this.endFetch();
+			}
+		}, TIMEOUTS.FILE_ORDER);
+		this.state.updateFilesMetadata({
+			lastRefresh: new Date(),
+			fetchTimer: timer,
+			orderRequested: true,
+		});
+
+		// Update the received file count
+		const filesReceived = files.items.size;
+		this.state.updateDevice({ filesReceived });
+
+		this.log("File list complete ✔", LOG_CLASSES.WARNING);
+
+		// Send follow-up queries - order response will trigger UI update
+		try {
+			await this.connection.send(buildCommand(COMMANDS.QUERY_CAPACITY, "", 8));
+			await this.connection.send(
+				buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8),
+			);
+		} catch (error) {
+			this.log(
+				`Couldn't ask for the play order: ${error.message}`,
+				LOG_CLASSES.WARNING,
+			);
+			this.endFetch();
+		}
+	}
+
+	/**
+	 * Chunk size for an upload without an override, from the MTU (for the
+	 * transfer dialog's slider)
+	 * @returns {number}
+	 */
+	autoChunkSize() {
+		return this.uploader.autoChunkSize();
+	}
+
+	/**
+	 * Upload file to device
+	 * @param {Uint8Array} fileBytes - File data
+	 * @param {string} fileName - Target filename
+	 * @param {number|null} chunkSizeOverride - Optional chunk size override
+	 * @param {number|null} chunkDelayOverride - Optional pause between chunks (ms)
+	 * @returns {Promise<void>} Rejects without sending anything if another
+	 *   transfer is running (the device takes one at a time). A failure after
+	 *   the device accepted the upload sends C4 first (Uploader.upload).
+	 *   Failing to restore an overwritten file's settings doesn't fail the
+	 *   upload.
+	 */
+	async sendFile(
+		fileBytes,
+		fileName,
+		chunkSizeOverride = null,
+		chunkDelayOverride = null,
+	) {
+		if (!this.connection.isConnected()) {
+			this.log("Not connected — cannot send file.", LOG_CLASSES.WARNING);
+			throw new Error("Device not connected");
+		}
+		if (this.state.transfer.inProgress) {
+			this.log("A transfer is already running.", LOG_CLASSES.WARNING);
+			throw new Error("A transfer is already running");
+		}
+
+		// If this upload overwrites an existing file, the device resets that
+		// file's light/movement/eye settings to default. Capture them now so
+		// they can be restored once the new upload lands.
+		const existingFile = this.state.hasFileName(fileName);
+
+		this.state.startTransfer();
+
+		try {
+			// A new file makes the device rewrite the play order, and it gets
+			// that wrong (it drops the first entry and lists the last one twice).
+			// Remember the order by name, so it can be put right afterwards.
+			const previousOrderNames = existingFile
+				? null
+				: await this.readOrderedFileNames();
+
+			await this.uploader.upload(
+				fileBytes,
+				fileName,
+				chunkSizeOverride,
+				chunkDelayOverride,
+			);
+
+			// If this was an overwrite, restore the previous light/movement/eye
+			// settings right away — the device resets them to default on upload.
+			// The upload itself is done, so a failure here only gets logged.
+			if (existingFile) {
+				try {
+					await this.restoreFileSettings(
+						existingFile.cluster,
+						fileName,
+						existingFile,
+					);
+				} catch (error) {
+					this.log(
+						`Failed to restore the file's settings: ${error.message}`,
+						LOG_CLASSES.WARNING,
+					);
+				}
+			}
+
+			// Refresh file list
+			this.refreshFileList();
+
+			if (previousOrderNames) {
+				await this.putNewFileFirst(fileName, previousOrderNames);
+			}
+
+			// Verify the restored settings actually stuck, since these are
+			// unacknowledged writes the device can silently drop.
+			if (existingFile) {
+				const updatedFile = await this.waitForFileByName(fileName);
+				if (updatedFile) {
+					this.verifyRestoredSettings(existingFile, updatedFile);
+				} else {
+					this.log(
+						"Could not verify restored settings — file not found after refresh.",
+						LOG_CLASSES.WARNING,
+					);
+				}
+			}
+		} catch (error) {
+			this.log(`File send error: ${error.message}`, LOG_CLASSES.WARNING);
+			throw error;
+		} finally {
+			this.state.endTransfer();
+		}
+	}
+
+	/**
+	 * Cancel the upload that is running, if any
+	 * @returns {Promise<void>}
+	 */
+	cancelTransfer() {
+		return this.uploader.cancel();
+	}
+
+	/**
+	 * Ask the device for its play order (D1) and return the enabled file names
+	 * in that order. The cached order can be stale (another app or Skelly
+	 * session may have changed it), so it is only used if the device doesn't
+	 * answer.
+	 * @returns {Promise<string[]|null>} null if no play order is known
+	 */
+	async readOrderedFileNames() {
+		try {
+			const reply = await sendAndWait(
+				this.connection,
+				buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8),
+				RESPONSES.FILE_ORDER,
+				TIMEOUTS.ORDER_QUERY,
+			);
+			this.state.updateDevice({ order: parsePlayOrder(reply) });
+		} catch (error) {
+			this.log(
+				`No play order from the device (${error.message}); using the last one read.`,
+				LOG_CLASSES.WARNING,
+			);
+		}
+		return this.orderedFileNames();
 	}
 
 	/**
@@ -3865,7 +3946,8 @@ class FileManager {
 			`Delete request (C7) serial=${serial} cluster=${cluster}`,
 			LOG_CLASSES.WARNING,
 		);
-		const reply = await this.sendAndWait(
+		const reply = await sendAndWait(
+			this.connection,
 			buildCommand(COMMANDS.DELETE_FILE, payload, 8),
 			RESPONSES.DELETE_FILE,
 			TIMEOUTS.ACK,
@@ -3942,127 +4024,17 @@ class FileManager {
 		this.log("Querying updated file order...", LOG_CLASSES.INFO);
 		await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8));
 	}
-
-	/**
-	 * Store file picker data
-	 * @param {File} file - Selected file
-	 * @param {Uint8Array} originalBytes - Original file bytes
-	 * @param {Uint8Array} processedBytes - Processed file bytes (may be converted)
-	 * @param {string} fileName - Final filename
-	 */
-	storeFilePickerData(file, originalBytes, processedBytes, fileName) {
-		this.lastPickedFile = file;
-		this.lastOriginalBytes = originalBytes;
-		this.lastFileBytes = processedBytes;
-		this.lastFileName = fileName;
-	}
-
-	/**
-	 * Get stored file data
-	 * @returns {Object} - {file, originalBytes, fileBytes, fileName}
-	 */
-	getFilePickerData() {
-		return {
-			file: this.lastPickedFile,
-			originalBytes: this.lastOriginalBytes,
-			fileBytes: this.lastFileBytes,
-			fileName: this.lastFileName,
-		};
-	}
-
-	/**
-	 * Clear file picker data
-	 */
-	clearFilePickerData() {
-		this.lastPickedFile = null;
-		this.lastOriginalBytes = null;
-		this.lastFileBytes = null;
-		this.lastFileName = "";
-	}
 }
 
+  // ============================================================
+  // Audio Converter (js/audio-converter.js)
+  // ============================================================
 /**
- * Audio Converter
- * Handles audio file conversion to device-compatible format
+ * Audio Converter: decodes an audio file in the browser and encodes it as
+ * the device's MP3 (mono, AUDIO_CONFIG) with lamejs
  */
+
 class AudioConverter {
-	constructor(logger) {
-		this.log = logger;
-	}
-
-	/**
-	 * Get audio duration from file
-	 * @param {File} file - Audio file
-	 * @returns {Promise<number|null>} - Duration in seconds or null
-	 */
-	async getAudioDuration(file) {
-		// Try HTML audio element first (fast)
-		try {
-			const duration = await this.getDurationViaAudioElement(file);
-			if (duration) return duration;
-		} catch (_error) {
-			// Fall through to Web Audio API
-		}
-
-		// Fallback: decode with Web Audio API
-		try {
-			return await this.getDurationViaWebAudio(file);
-		} catch (error) {
-			this.log(
-				`Failed to get audio duration: ${error.message}`,
-				LOG_CLASSES.WARNING,
-			);
-			return null;
-		}
-	}
-
-	/**
-	 * Get duration via HTML audio element
-	 * @private
-	 */
-	getDurationViaAudioElement(file) {
-		return new Promise((resolve, reject) => {
-			const url = URL.createObjectURL(file);
-			const audio = new Audio();
-			audio.preload = "metadata";
-
-			audio.onloadedmetadata = () => {
-				const duration = audio.duration;
-				URL.revokeObjectURL(url);
-				if (Number.isFinite(duration) && duration > 0) {
-					resolve(duration);
-				} else {
-					reject(new Error("Non-finite duration"));
-				}
-			};
-
-			audio.onerror = () => {
-				URL.revokeObjectURL(url);
-				reject(new Error("Audio element failed"));
-			};
-
-			audio.src = url;
-		});
-	}
-
-	/**
-	 * Get duration via Web Audio API
-	 * @private
-	 */
-	async getDurationViaWebAudio(file) {
-		const buffer = await file.arrayBuffer();
-		const AudioContext = window.AudioContext || window.webkitAudioContext;
-		if (!AudioContext) {
-			throw new Error("Web Audio API not supported");
-		}
-
-		const context = new AudioContext();
-		const audioBuffer = await context.decodeAudioData(buffer.slice(0));
-		context.close?.();
-
-		return audioBuffer?.duration ?? null;
-	}
-
 	/**
 	 * Convert audio file to device-compatible MP3
 	 * @param {File} file - Source audio file
@@ -5368,6 +5340,8 @@ class TransferModalManager {
 		// Tracks whether the user has manually typed into the filename field,
 		// so picking a new file only auto-fills it when they haven't.
 		this._fileNameUserEdited = false;
+		// The local file picked for upload: { file, bytes }, or null
+		this.picked = null;
 
 		this.initializeModal();
 	}
@@ -5413,7 +5387,7 @@ class TransferModalManager {
 		this._lockedFilename = lockedFilename;
 
 		// Reset file picker and progress
-		this.fileManager.clearFilePickerData();
+		this.picked = null;
 		const fileInput = $("#fileInput");
 		if (fileInput) fileInput.value = "";
 		if ($("#progText")) $("#progText").textContent = "0 / 0";
@@ -5454,7 +5428,7 @@ class TransferModalManager {
 		hideModal(this.modal);
 		this._mode = null;
 		this._lockedFilename = "";
-		this.fileManager.clearFilePickerData();
+		this.picked = null;
 		const fileInput = $("#fileInput");
 		if (fileInput) fileInput.value = "";
 	}
@@ -5995,19 +5969,12 @@ class TransferModalManager {
 		if (!file) return;
 
 		try {
-			// Read file bytes immediately so pickerData is available right away
+			// Read the bytes now; conversion happens on Send (handleFileSend)
 			const buffer = await file.arrayBuffer();
-			const originalBytes = new Uint8Array(buffer);
+			const bytes = new Uint8Array(buffer);
+			this.picked = { file, bytes };
 
-			// Store raw file data — conversion happens lazily in handleFileSend
-			this.fileManager.storeFilePickerData(
-				file,
-				originalBytes,
-				originalBytes,
-				file.name,
-			);
-
-			this.log(`Picked file: ${file.name} (${originalBytes.length} bytes)`);
+			this.log(`Picked file: ${file.name} (${bytes.length} bytes)`);
 
 			// Fill in the filename from the picked file (truncated to fit the
 			// device's limit), unless the user has manually edited it — picking a
@@ -6118,33 +6085,30 @@ class TransferModalManager {
 			}
 		} else {
 			// --- Local file path ---
-			const pickerData = this.fileManager.getFilePickerData();
-			if (!pickerData.file && !pickerData.fileBytes) {
+			const picked = this.picked;
+			if (!picked) {
 				this.log("Pick a file first.", LOG_CLASSES.WARNING);
 				return false;
 			}
 
-			fileBytes = pickerData.fileBytes;
-			fileName = pickerData.fileName;
+			fileBytes = picked.bytes;
+			fileName = picked.file.name;
 
-			// If user toggled "Convert" AFTER selecting the file, convert now
+			// Convert on Send, so the Convert setting at Send time counts
 			try {
-				if ($("#chkConvert")?.checked && pickerData.file) {
+				if ($("#chkConvert")?.checked) {
 					const kbps = this.mp3Kbps();
 					this.log(`Converting to MP3 mono (${kbps} kbps) before send…`);
 					const result = await this.audioConverter.convertToDeviceMp3(
-						pickerData.file,
+						picked.file,
 						kbps,
 					);
 					fileBytes = result.u8;
 					const typed = ($("#fileName")?.value || "").trim();
-					if (!typed || typed === pickerData.fileName) {
+					if (!typed || typed === picked.file.name) {
 						$("#fileName").value = result.name;
 					}
 					fileName = result.name;
-				} else if (!$("#chkConvert")?.checked && pickerData.originalBytes) {
-					fileBytes = pickerData.originalBytes;
-					fileName = pickerData.file?.name || pickerData.fileName;
 				}
 			} catch (error) {
 				// Rather than upload something the device may not play
@@ -8496,9 +8460,7 @@ class SkellyApp {
 			);
 
 			// Initialize audio converter
-			this.audioConverter = new AudioConverter(
-				this.logger.log.bind(this.logger),
-			);
+			this.audioConverter = new AudioConverter();
 
 			// Initialize edit modal manager (before parser so we can pass callback)
 			this.editModal = new EditModalManager(
