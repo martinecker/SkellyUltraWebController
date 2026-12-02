@@ -29,7 +29,10 @@ function slowConnection({ failOn = null } = {}) {
 	};
 }
 
-afterEach(() => mock.timers.reset());
+afterEach(() => {
+	mock.timers.reset();
+	mock.restoreAll();
+});
 
 function manager(connection) {
 	const cm = new ConnectionManager(new StateManager(), () => {});
@@ -186,7 +189,7 @@ test("handlers added before connecting get notifications, once even after a reco
 	assert.deepEqual(got, ["BBE510", "BBE520"]);
 });
 
-test("unsubscribing removes a handler from the active connection too", async () => {
+test("an unsubscribed handler gets nothing more, even after a reconnect", async () => {
 	const cm = connectable();
 	await cm.connect({ type: "direct" });
 	const got = [];
@@ -200,18 +203,22 @@ test("unsubscribing removes a handler from the active connection too", async () 
 	assert.deepEqual(got, ["BBE510"]);
 });
 
-test("a reply waited for comes after the handlers saw it", async () => {
+test("handlers see a reply before its waiter is answered", async () => {
 	const cm = connectable();
 	await cm.connect({ type: "direct" });
+	// What each handler call sees: the notification, and whether the reply
+	// is still waited for
 	const seen = [];
-	cm.onNotification((hex) => seen.push(`handler ${hex}`));
-	const reply = cm.waitForResponse("BBC0").then((hex) => {
-		seen.push(`waiter ${hex}`);
-	});
+	cm.onNotification((hex) => seen.push([hex, cm.waiters.length]));
+	const reply = cm.waitForResponse("BBC0");
 	notify(cm, 0xbb, 0xe5, 0x10); // not the one waited for
 	notify(cm, 0xbb, 0xc0, 0x00);
-	await reply;
-	assert.deepEqual(seen, ["handler BBE510", "handler BBC000", "waiter BBC000"]);
+	assert.equal(await reply, "BBC000");
+	assert.deepEqual(seen, [
+		["BBE510", 1],
+		["BBC000", 1],
+	]);
+	assert.equal(cm.waiters.length, 0);
 });
 
 test("every waiter for a prefix gets the reply, once", async () => {
@@ -239,7 +246,6 @@ test("a failing handler doesn't stop the others or the waiters", async () => {
 	assert.equal(await reply, "BBC000");
 	assert.deepEqual(got, ["BBC000"]);
 	assert.equal(error.mock.callCount(), 1);
-	error.mock.restore();
 });
 
 test("waitForResponse without a timeout waits TIMEOUTS.ACK", async () => {
