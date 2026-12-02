@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-02T15:38:35.609178
+ * Generated: 2026-12-02T15:45:57.515034
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -1009,13 +1009,28 @@ function dropHidden() {
  * each reimplement it.
  */
 
-function targetPayload(cluster, fileName, dataHex) {
-	const clusterHex = intToHex(cluster, 4);
-	const { fullPayload: filenamePart } = buildFilenamePayload(fileName, {
+/**
+ * Send a per-file setting: the data bytes, then the file's cluster and name
+ * (cluster 0 and no name: the live setting)
+ * @param {Object} connection - Has send(bytes)
+ * @param {string} tag - The command, e.g. COMMANDS.SET_LIGHT_RGB
+ * @param {number} cluster - Device-assigned cluster for the file
+ * @param {string} fileName - Filename to address
+ * @param {string} dataHex - The setting's data bytes, as hex
+ * @returns {Promise<void>}
+ */
+function sendFileSetting(connection, tag, cluster, fileName, dataHex) {
+	const { fullPayload: namePart } = buildFilenamePayload(fileName, {
 		withLength: true,
 	});
-	return dataHex + clusterHex + filenamePart;
+	return connection.send(
+		buildCommand(tag, dataHex + intToHex(cluster, 4) + namePart, 8),
+	);
 }
+
+// The senders below build their data bytes with byteHex, so a value that
+// isn't a byte throws a RangeError (like F1) instead of wrapping around. They
+// throw right away, before anything is sent, not as a rejected promise.
 
 /**
  * Send movement animation (CA).
@@ -1027,12 +1042,12 @@ function sendSetMovementAction(
 	fileName,
 	actionBits,
 ) {
-	return connection.send(
-		buildCommand(
-			COMMANDS.SET_MOVEMENT_ACTION,
-			targetPayload(cluster, fileName, `${intToHex(actionBits, 1)}00`),
-			8,
-		),
+	return sendFileSetting(
+		connection,
+		COMMANDS.SET_MOVEMENT_ACTION,
+		cluster,
+		fileName,
+		`${byteHex(actionBits, "Movement")}00`,
 	);
 }
 
@@ -1041,12 +1056,12 @@ function sendSetMovementAction(
  * Skelly, not Lily) — callers should gate on DEVICE_PROFILES[...].hasEyeImage.
  */
 function sendSetEyeIcon(connection, cluster, fileName, eyeIcon) {
-	return connection.send(
-		buildCommand(
-			COMMANDS.SET_EYE_ICON,
-			targetPayload(cluster, fileName, `${intToHex(eyeIcon, 1)}00`),
-			8,
-		),
+	return sendFileSetting(
+		connection,
+		COMMANDS.SET_EYE_ICON,
+		cluster,
+		fileName,
+		`${byteHex(eyeIcon, "Eye icon")}00`,
 	);
 }
 
@@ -1058,16 +1073,12 @@ function sendSetLightBrightness(
 	channel,
 	brightness,
 ) {
-	return connection.send(
-		buildCommand(
-			COMMANDS.SET_LIGHT_BRIGHTNESS,
-			targetPayload(
-				cluster,
-				fileName,
-				`${intToHex(channel, 1)}${intToHex(brightness, 1)}`,
-			),
-			8,
-		),
+	return sendFileSetting(
+		connection,
+		COMMANDS.SET_LIGHT_BRIGHTNESS,
+		cluster,
+		fileName,
+		byteHex(channel, "Channel") + byteHex(brightness, "Brightness"),
 	);
 }
 
@@ -1079,16 +1090,12 @@ function sendSetLightMode(
 	channel,
 	effectMode,
 ) {
-	return connection.send(
-		buildCommand(
-			COMMANDS.SET_LIGHT_MODE,
-			targetPayload(
-				cluster,
-				fileName,
-				`${intToHex(channel, 1)}${intToHex(effectMode, 1)}`,
-			),
-			8,
-		),
+	return sendFileSetting(
+		connection,
+		COMMANDS.SET_LIGHT_MODE,
+		cluster,
+		fileName,
+		byteHex(channel, "Channel") + byteHex(effectMode, "Light mode"),
 	);
 }
 
@@ -1103,16 +1110,12 @@ function sendSetLightSpeed(
 	channel,
 	effectSpeed,
 ) {
-	return connection.send(
-		buildCommand(
-			COMMANDS.SET_LIGHT_SPEED,
-			targetPayload(
-				cluster,
-				fileName,
-				`${intToHex(channel, 1)}${intToHex(effectSpeed, 1)}`,
-			),
-			8,
-		),
+	return sendFileSetting(
+		connection,
+		COMMANDS.SET_LIGHT_SPEED,
+		cluster,
+		fileName,
+		byteHex(channel, "Channel") + byteHex(effectSpeed, "Speed"),
 	);
 }
 
@@ -1127,17 +1130,16 @@ function sendSetLightRgb(
 	b,
 	colorCycle,
 ) {
-	const cycleHex = colorCycle ? "01" : "00";
-	return connection.send(
-		buildCommand(
-			COMMANDS.SET_LIGHT_RGB,
-			targetPayload(
-				cluster,
-				fileName,
-				`${intToHex(channel, 1)}${intToHex(r, 1)}${intToHex(g, 1)}${intToHex(b, 1)}${cycleHex}`,
-			),
-			8,
-		),
+	return sendFileSetting(
+		connection,
+		COMMANDS.SET_LIGHT_RGB,
+		cluster,
+		fileName,
+		byteHex(channel, "Channel") +
+			byteHex(r, "Red") +
+			byteHex(g, "Green") +
+			byteHex(b, "Blue") +
+			(colorCycle ? "01" : "00"),
 	);
 }
 
@@ -4905,9 +4907,9 @@ class EditModalManager {
 		const colors = [];
 		for (const ch of this.channels) {
 			colors[ch] = {
-				r: clamp($(`#edLight${ch}R`)?.value, 0, 255),
-				g: clamp($(`#edLight${ch}G`)?.value, 0, 255),
-				b: clamp($(`#edLight${ch}B`)?.value, 0, 255),
+				r: Math.round(clamp($(`#edLight${ch}R`)?.value, 0, 255)),
+				g: Math.round(clamp($(`#edLight${ch}G`)?.value, 0, 255)),
+				b: Math.round(clamp($(`#edLight${ch}B`)?.value, 0, 255)),
 				colorCycle: $(`#edLight${ch}ColorCycle`)?.classList.contains("selected")
 					? 1
 					: 0,
@@ -5143,22 +5145,26 @@ class EditModalManager {
 					10,
 				);
 				return {
-					brightness: clamp(
-						$(`#ed${prefix}Brightness`)?.value || defaults.brightness,
-						0,
-						255,
+					brightness: Math.round(
+						clamp(
+							$(`#ed${prefix}Brightness`)?.value || defaults.brightness,
+							0,
+							255,
+						),
 					),
 					effectMode,
 					effectSpeed: uiSpeedToDevice(
-						clamp(
-							$(`#ed${prefix}EffectSpeed`)?.value || 0,
-							0,
-							MAX_UI_EFFECT_SPEED,
+						Math.round(
+							clamp(
+								$(`#ed${prefix}EffectSpeed`)?.value || 0,
+								0,
+								MAX_UI_EFFECT_SPEED,
+							),
 						),
 					),
-					r: clamp($(`#ed${prefix}R`)?.value || defaults.r, 0, 255),
-					g: clamp($(`#ed${prefix}G`)?.value || defaults.g, 0, 255),
-					b: clamp($(`#ed${prefix}B`)?.value || defaults.b, 0, 255),
+					r: Math.round(clamp($(`#ed${prefix}R`)?.value || defaults.r, 0, 255)),
+					g: Math.round(clamp($(`#ed${prefix}G`)?.value || defaults.g, 0, 255)),
+					b: Math.round(clamp($(`#ed${prefix}B`)?.value || defaults.b, 0, 255)),
 					colorCycle: $(`#ed${prefix}ColorCycle`)?.classList.contains(
 						"selected",
 					)

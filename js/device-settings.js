@@ -25,13 +25,28 @@ import {
 	intToHex,
 } from "./protocol.js";
 
-function targetPayload(cluster, fileName, dataHex) {
-	const clusterHex = intToHex(cluster, 4);
-	const { fullPayload: filenamePart } = buildFilenamePayload(fileName, {
+/**
+ * Send a per-file setting: the data bytes, then the file's cluster and name
+ * (cluster 0 and no name: the live setting)
+ * @param {Object} connection - Has send(bytes)
+ * @param {string} tag - The command, e.g. COMMANDS.SET_LIGHT_RGB
+ * @param {number} cluster - Device-assigned cluster for the file
+ * @param {string} fileName - Filename to address
+ * @param {string} dataHex - The setting's data bytes, as hex
+ * @returns {Promise<void>}
+ */
+export function sendFileSetting(connection, tag, cluster, fileName, dataHex) {
+	const { fullPayload: namePart } = buildFilenamePayload(fileName, {
 		withLength: true,
 	});
-	return dataHex + clusterHex + filenamePart;
+	return connection.send(
+		buildCommand(tag, dataHex + intToHex(cluster, 4) + namePart, 8),
+	);
 }
+
+// The senders below build their data bytes with byteHex, so a value that
+// isn't a byte throws a RangeError (like F1) instead of wrapping around. They
+// throw right away, before anything is sent, not as a rejected promise.
 
 /**
  * Send movement animation (CA).
@@ -43,12 +58,12 @@ export function sendSetMovementAction(
 	fileName,
 	actionBits,
 ) {
-	return connection.send(
-		buildCommand(
-			COMMANDS.SET_MOVEMENT_ACTION,
-			targetPayload(cluster, fileName, `${intToHex(actionBits, 1)}00`),
-			8,
-		),
+	return sendFileSetting(
+		connection,
+		COMMANDS.SET_MOVEMENT_ACTION,
+		cluster,
+		fileName,
+		`${byteHex(actionBits, "Movement")}00`,
 	);
 }
 
@@ -57,12 +72,12 @@ export function sendSetMovementAction(
  * Skelly, not Lily) — callers should gate on DEVICE_PROFILES[...].hasEyeImage.
  */
 export function sendSetEyeIcon(connection, cluster, fileName, eyeIcon) {
-	return connection.send(
-		buildCommand(
-			COMMANDS.SET_EYE_ICON,
-			targetPayload(cluster, fileName, `${intToHex(eyeIcon, 1)}00`),
-			8,
-		),
+	return sendFileSetting(
+		connection,
+		COMMANDS.SET_EYE_ICON,
+		cluster,
+		fileName,
+		`${byteHex(eyeIcon, "Eye icon")}00`,
 	);
 }
 
@@ -74,16 +89,12 @@ export function sendSetLightBrightness(
 	channel,
 	brightness,
 ) {
-	return connection.send(
-		buildCommand(
-			COMMANDS.SET_LIGHT_BRIGHTNESS,
-			targetPayload(
-				cluster,
-				fileName,
-				`${intToHex(channel, 1)}${intToHex(brightness, 1)}`,
-			),
-			8,
-		),
+	return sendFileSetting(
+		connection,
+		COMMANDS.SET_LIGHT_BRIGHTNESS,
+		cluster,
+		fileName,
+		byteHex(channel, "Channel") + byteHex(brightness, "Brightness"),
 	);
 }
 
@@ -95,16 +106,12 @@ export function sendSetLightMode(
 	channel,
 	effectMode,
 ) {
-	return connection.send(
-		buildCommand(
-			COMMANDS.SET_LIGHT_MODE,
-			targetPayload(
-				cluster,
-				fileName,
-				`${intToHex(channel, 1)}${intToHex(effectMode, 1)}`,
-			),
-			8,
-		),
+	return sendFileSetting(
+		connection,
+		COMMANDS.SET_LIGHT_MODE,
+		cluster,
+		fileName,
+		byteHex(channel, "Channel") + byteHex(effectMode, "Light mode"),
 	);
 }
 
@@ -119,16 +126,12 @@ export function sendSetLightSpeed(
 	channel,
 	effectSpeed,
 ) {
-	return connection.send(
-		buildCommand(
-			COMMANDS.SET_LIGHT_SPEED,
-			targetPayload(
-				cluster,
-				fileName,
-				`${intToHex(channel, 1)}${intToHex(effectSpeed, 1)}`,
-			),
-			8,
-		),
+	return sendFileSetting(
+		connection,
+		COMMANDS.SET_LIGHT_SPEED,
+		cluster,
+		fileName,
+		byteHex(channel, "Channel") + byteHex(effectSpeed, "Speed"),
 	);
 }
 
@@ -143,17 +146,16 @@ export function sendSetLightRgb(
 	b,
 	colorCycle,
 ) {
-	const cycleHex = colorCycle ? "01" : "00";
-	return connection.send(
-		buildCommand(
-			COMMANDS.SET_LIGHT_RGB,
-			targetPayload(
-				cluster,
-				fileName,
-				`${intToHex(channel, 1)}${intToHex(r, 1)}${intToHex(g, 1)}${intToHex(b, 1)}${cycleHex}`,
-			),
-			8,
-		),
+	return sendFileSetting(
+		connection,
+		COMMANDS.SET_LIGHT_RGB,
+		cluster,
+		fileName,
+		byteHex(channel, "Channel") +
+			byteHex(r, "Red") +
+			byteHex(g, "Green") +
+			byteHex(b, "Blue") +
+			(colorCycle ? "01" : "00"),
 	);
 }
 

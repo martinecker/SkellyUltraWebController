@@ -301,9 +301,9 @@ export class EditModalManager {
 		const colors = [];
 		for (const ch of this.channels) {
 			colors[ch] = {
-				r: clamp($(`#edLight${ch}R`)?.value, 0, 255),
-				g: clamp($(`#edLight${ch}G`)?.value, 0, 255),
-				b: clamp($(`#edLight${ch}B`)?.value, 0, 255),
+				r: Math.round(clamp($(`#edLight${ch}R`)?.value, 0, 255)),
+				g: Math.round(clamp($(`#edLight${ch}G`)?.value, 0, 255)),
+				b: Math.round(clamp($(`#edLight${ch}B`)?.value, 0, 255)),
 				colorCycle: $(`#edLight${ch}ColorCycle`)?.classList.contains("selected")
 					? 1
 					: 0,
@@ -539,22 +539,26 @@ export class EditModalManager {
 					10,
 				);
 				return {
-					brightness: clamp(
-						$(`#ed${prefix}Brightness`)?.value || defaults.brightness,
-						0,
-						255,
+					brightness: Math.round(
+						clamp(
+							$(`#ed${prefix}Brightness`)?.value || defaults.brightness,
+							0,
+							255,
+						),
 					),
 					effectMode,
 					effectSpeed: uiSpeedToDevice(
-						clamp(
-							$(`#ed${prefix}EffectSpeed`)?.value || 0,
-							0,
-							MAX_UI_EFFECT_SPEED,
+						Math.round(
+							clamp(
+								$(`#ed${prefix}EffectSpeed`)?.value || 0,
+								0,
+								MAX_UI_EFFECT_SPEED,
+							),
 						),
 					),
-					r: clamp($(`#ed${prefix}R`)?.value || defaults.r, 0, 255),
-					g: clamp($(`#ed${prefix}G`)?.value || defaults.g, 0, 255),
-					b: clamp($(`#ed${prefix}B`)?.value || defaults.b, 0, 255),
+					r: Math.round(clamp($(`#ed${prefix}R`)?.value || defaults.r, 0, 255)),
+					g: Math.round(clamp($(`#ed${prefix}G`)?.value || defaults.g, 0, 255)),
+					b: Math.round(clamp($(`#ed${prefix}B`)?.value || defaults.b, 0, 255)),
 					colorCycle: $(`#ed${prefix}ColorCycle`)?.classList.contains(
 						"selected",
 					)

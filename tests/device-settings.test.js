@@ -1,4 +1,5 @@
-// Command frames built byte for byte. Run with `npm test` (node:test).
+// Command frames built byte for byte: per-file settings (live and for a
+// file), F1, PIN and name. Run with `npm test` (node:test).
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -10,6 +11,12 @@ import {
 	currentLightScene,
 	isScenePreset,
 	sceneLightColor,
+	sendSetEyeIcon,
+	sendSetLightBrightness,
+	sendSetLightMode,
+	sendSetLightRgb,
+	sendSetLightSpeed,
+	sendSetMovementAction,
 	supportsLightScenes,
 } from "../js/device-settings.js";
 import { bytesToHex, crc8 } from "../js/protocol.js";
@@ -90,6 +97,8 @@ test("F1 refuses bad values", () => {
 	}
 });
 
+const hex = (frame) => bytesToHex(frame).toUpperCase();
+
 /** A connection that keeps every frame sent, and its tag (AAxx) */
 function recorder() {
 	const frames = [];
@@ -103,6 +112,59 @@ function recorder() {
 		},
 	};
 }
+
+test("live settings: data bytes, cluster 0, no name, padded to 8 bytes, CRC", async () => {
+	const connection = recorder();
+	await sendSetLightBrightness(connection, 0, "", 1, 200);
+	await sendSetLightMode(connection, 0, "", 0, 3);
+	await sendSetLightSpeed(connection, 0, "", 1, 7);
+	await sendSetLightRgb(connection, 0, "", 0, 255, 16, 1, true);
+	await sendSetLightRgb(connection, 0, "", 1, 0, 0, 255, false);
+	// Color cycle as the dialogs keep it: 1 / 0
+	await sendSetLightRgb(connection, 0, "", 0, 255, 16, 1, 1);
+	await sendSetLightRgb(connection, 0, "", 1, 0, 0, 255, 0);
+	await sendSetMovementAction(connection, 0, "", 255);
+	await sendSetMovementAction(connection, 0, "", 0x05);
+	await sendSetMovementAction(connection, 0, "", 0);
+	await sendSetEyeIcon(connection, 0, "", 12);
+	assert.deepEqual(connection.frames.map(hex), [
+		"AAF301C8000000000000DE",
+		"AAF20003000000000000DF",
+		"AAF60107000000000000CA",
+		"AAF400FF10010100000000008D",
+		"AAF4010000FF000000000000B1",
+		"AAF400FF10010100000000008D",
+		"AAF4010000FF000000000000B1",
+		"AACAFF00000000000000CF",
+		"AACA050000000000000044",
+		"AACA000000000000000012",
+		"AAF90C000000000000000F",
+	]);
+});
+
+test("file settings: data bytes, then cluster and the name with its length", async () => {
+	const connection = recorder();
+	await sendSetLightRgb(connection, 0x1234, "a.mp3", 1, 1, 2, 3, true);
+	await sendSetMovementAction(connection, 0x1234, "a.mp3", 2);
+	assert.deepEqual(connection.frames.map(hex), [
+		"AAF40101020301000012340C5C5561002E006D0070003300C4",
+		"AACA0200000012340C5C5561002E006D0070003300C8",
+	]);
+});
+
+test("settings refuse values that aren't a byte, like F1", () => {
+	const connection = recorder();
+	const bad = [
+		() => sendSetLightBrightness(connection, 0, "", 0, 256),
+		() => sendSetLightMode(connection, 0, "", -1, 1),
+		() => sendSetLightSpeed(connection, 0, "", 0, 1.5),
+		() => sendSetLightRgb(connection, 0, "", 0, 0, Number.NaN, 0, false),
+		() => sendSetMovementAction(connection, 0, "", 0x100),
+		() => sendSetEyeIcon(connection, 0, "", undefined),
+	];
+	for (const send of bad) assert.throws(send, RangeError);
+	assert.deepEqual(connection.frames, []);
+});
 
 const FILE_SETTINGS = { action: 255, eyeIcon: 3, lights: [RED, BLUE] };
 

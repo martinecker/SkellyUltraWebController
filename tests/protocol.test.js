@@ -1,5 +1,5 @@
-// protocol.js: hex helpers, speed scale, escapeHtml, number boxes. Run with
-// `npm test` (node:test).
+// protocol.js: hex helpers, speed scale, colors, escapeHtml, number boxes.
+// Run with `npm test` (node:test).
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -11,6 +11,7 @@ import {
 	intToHex,
 	MAX_UI_EFFECT_SPEED,
 	parseNumberInput,
+	rgbToHex,
 	uiSpeedToDevice,
 	utf16leHex,
 } from "../js/protocol.js";
@@ -60,6 +61,11 @@ test("device speeds map back to the UI scale", () => {
 	for (let ui = 0; ui <= MAX_UI_EFFECT_SPEED; ui++) {
 		assert.equal(deviceSpeedToUI(uiSpeedToDevice(ui)), ui);
 	}
+});
+
+test("rgbToHex gives a color input value", () => {
+	assert.equal(rgbToHex(255, 16, 1), "#ff1001");
+	assert.equal(rgbToHex(0, 0, 0), "#000000");
 });
 
 test("escapeHtml escapes both quote kinds", () => {
