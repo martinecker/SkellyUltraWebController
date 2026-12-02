@@ -484,10 +484,13 @@ export class EditModalManager {
 				deleteBtn.textContent = "Deleting...";
 			}
 
-			// Send C7 and wait for its BBC7
+			// Send C7, then put the play order back with the new serials
 			let success = false;
 			try {
-				success = await this.fileManager.deleteFile(serial, cluster);
+				success = await this.fileManager.deleteFileKeepingOrder(
+					serial,
+					cluster,
+				);
 				if (!success) {
 					this.log("Device reported the delete failed", LOG_CLASSES.WARNING);
 				}
@@ -500,52 +503,7 @@ export class EditModalManager {
 				}
 			}
 
-			if (success) {
-				this.log(
-					"Delete confirmed, refreshing file list...",
-					LOG_CLASSES.WARNING,
-				);
-
-				// Device renumbers serials after delete (all serials above the deleted
-				// one shift down by 1). Capture ordered names NOW before the refresh
-				// clears local state, then remap to new serials once the updated file
-				// list has arrived.
-				const currentOrder = this.state.device?.order ?? [];
-				const orderedNames = currentOrder
-					.filter((s) => s !== serial)
-					.map((s) => this.state.getFile(s)?.name)
-					.filter(Boolean);
-
-				// Refresh file list (receives new serial assignments from device)
-				this.fileManager.refreshFileList();
-
-				if (orderedNames.length > 0) {
-					const allFound =
-						await this.fileManager.waitForFilesByName(orderedNames);
-
-					if (!allFound) {
-						this.log(
-							"File list refresh timed out; play order update skipped.",
-							LOG_CLASSES.WARNING,
-						);
-					} else {
-						// Remap names to new serials and push updated order to device
-						const newOrder = orderedNames
-							.map((name) => this.state.hasFileName(name)?.serial)
-							.filter((s) => s != null);
-
-						if (newOrder.length > 0) {
-							this.log(
-								`Updating play order with renumbered serials: ${JSON.stringify(newOrder)}`,
-								LOG_CLASSES.INFO,
-							);
-							await this.fileManager.setFileOrder(newOrder);
-						}
-					}
-				}
-
-				this.close();
-			}
+			if (success) this.close();
 		});
 
 		// Apply All button - sends all settings to device

@@ -293,8 +293,8 @@ export class FileManager {
 
 	/**
 	 * Wait until ALL named files appear in the file list state, or timeout.
-	 * Used after delete to confirm the refreshed list has arrived before
-	 * remapping names to their new (renumbered) serials.
+	 * Used after a delete to confirm the refreshed list has arrived before
+	 * mapping names to their new (renumbered) serials.
 	 * @param {string[]} names
 	 * @param {number} timeoutMs
 	 * @returns {Promise<boolean>} true if all found before timeout
@@ -305,6 +305,18 @@ export class FileManager {
 			timeoutMs,
 		);
 		return found !== null;
+	}
+
+	/**
+	 * The serials the files with these names have now (the device renumbers
+	 * files on upload and delete); names not in the list are left out
+	 * @param {string[]} names
+	 * @returns {number[]}
+	 */
+	serialsForNames(names) {
+		return names
+			.map((name) => this.state.hasFileName(name)?.serial)
+			.filter((serial) => serial != null);
 	}
 
 	/**
@@ -362,9 +374,7 @@ export class FileManager {
 		}
 
 		// Map the names to the serials the device uses now
-		const previous = previousOrderNames
-			.map((name) => this.state.hasFileName(name)?.serial)
-			.filter((serial) => serial != null);
+		const previous = this.serialsForNames(previousOrderNames);
 		const wanted = [...new Set([newFile.serial, ...previous])];
 		const current = this.state.device?.order ?? [];
 		const same = (a, b) =>
@@ -518,6 +528,54 @@ export class FileManager {
 			TIMEOUTS.ACK,
 		);
 		return parseInt(reply.slice(4, 6), 16) === 0;
+	}
+
+	/**
+	 * Delete a file and keep the play order of the others. The device
+	 * renumbers the files after a delete (the serials above the deleted one
+	 * move down by 1), so the order is remembered by name, the list is
+	 * refreshed and the order set again with the new serials. Problems with
+	 * the order are logged, not thrown, since the delete itself succeeded.
+	 * @param {number} serial - File serial number
+	 * @param {number} cluster - File cluster
+	 * @returns {Promise<boolean>} Whether the device deleted it. Throws if the
+	 *   delete can't be sent or isn't answered.
+	 */
+	async deleteFileKeepingOrder(serial, cluster) {
+		// Before the refresh clears the list
+		const orderedNames = (this.state.device?.order ?? [])
+			.filter((s) => s !== serial)
+			.map((s) => this.state.getFile(s)?.name)
+			.filter(Boolean);
+
+		if (!(await this.deleteFile(serial, cluster))) return false;
+
+		this.log("Delete confirmed, refreshing file list...", LOG_CLASSES.WARNING);
+		this.refreshFileList();
+		if (orderedNames.length === 0) return true;
+
+		if (!(await this.waitForFilesByName(orderedNames))) {
+			this.log(
+				"File list refresh timed out; play order update skipped.",
+				LOG_CLASSES.WARNING,
+			);
+			return true;
+		}
+		const newOrder = this.serialsForNames(orderedNames);
+		if (newOrder.length === 0) return true;
+		this.log(
+			`Updating play order with renumbered serials: ${JSON.stringify(newOrder)}`,
+			LOG_CLASSES.INFO,
+		);
+		try {
+			await this.setFileOrder(newOrder);
+		} catch (error) {
+			this.log(
+				`Failed to set the play order after the delete: ${error.message}`,
+				LOG_CLASSES.WARNING,
+			);
+		}
+		return true;
 	}
 
 	/**

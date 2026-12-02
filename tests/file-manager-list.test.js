@@ -1,6 +1,6 @@
 // FileManager: the file list refresh always ends, even when the device's play
-// order (BBD1) or a write is lost; waiting for files; deleting; setting the
-// play order. Run with
+// order (BBD1) or a write is lost; waiting for files; deleting (and keeping
+// the play order); setting the play order. Run with
 // `npm test` (node:test).
 
 import assert from "node:assert/strict";
@@ -133,6 +133,101 @@ test("delete throws without an answer or when the send fails", async () => {
 
 	const failing = setup({ failTags: [COMMANDS.DELETE_FILE] }).fileManager;
 	await assert.rejects(failing.deleteFile(3, 1), /GATT operation failed/);
+});
+
+// A device with a.mp3, b.mp3, c.mp3, d.mp3 (serials 1-4), play order
+// d, a, b, c, that deletes b and renumbers c and d to 2 and 3. `replies`
+// and `failTags` override its replies (fakeConnection options).
+function deviceWithFourFiles({ replies = {}, failTags = [] } = {}) {
+	const names = ["a.mp3", "b.mp3", "c.mp3", "d.mp3"];
+	const after = ["a.mp3", "c.mp3", "d.mp3"];
+	const ctx = setup({
+		replies: {
+			[COMMANDS.DELETE_FILE]: "BBC70000",
+			[COMMANDS.QUERY_FILE_LIST]: after.map((name, i) =>
+				fileInfo({ serial: i + 1, total: after.length, name }),
+			),
+			// The device's own order after the delete: a, c
+			[COMMANDS.QUERY_FILE_ORDER]: "BBD1020001000200",
+			...replies,
+		},
+		failTags,
+	});
+	names.forEach((name, i) => {
+		ctx.state.setFile(i + 1, { serial: i + 1, cluster: 1001 + i, name });
+	});
+	ctx.state.updateDevice({ order: [4, 1, 2, 3] });
+	return ctx;
+}
+
+// C9 frames: [enabled count, position, serial]
+const orderFrames = (connection) =>
+	connection.frames
+		.filter((hex) => hex.startsWith(COMMANDS.SET_FILE_ORDER))
+		.map((hex) => [
+			parseInt(hex.slice(4, 6), 16),
+			parseInt(hex.slice(6, 8), 16),
+			parseInt(hex.slice(8, 12), 16),
+		]);
+
+test("a delete keeps the play order of the other files under their new serials", async () => {
+	const { connection, fileManager } = deviceWithFourFiles();
+
+	assert.equal(await fileManager.deleteFileKeepingOrder(2, 1002), true);
+
+	assert.equal(connection.sent[0], COMMANDS.DELETE_FILE);
+	assert.ok(
+		connection.sent.indexOf(COMMANDS.QUERY_FILE_LIST) <
+			connection.sent.indexOf(COMMANDS.SET_FILE_ORDER),
+	);
+	// d, a, c with d and c renumbered
+	assert.deepEqual(orderFrames(connection), [
+		[3, 1, 3],
+		[3, 2, 1],
+		[3, 3, 2],
+	]);
+});
+
+test("a failed delete leaves the list and the play order alone", async () => {
+	const { connection, fileManager } = deviceWithFourFiles({
+		replies: { [COMMANDS.DELETE_FILE]: "BBC70100" },
+	});
+
+	assert.equal(await fileManager.deleteFileKeepingOrder(2, 1002), false);
+	assert.deepEqual(connection.sent, [COMMANDS.DELETE_FILE]);
+});
+
+test("without the refreshed list the play order is left as it is", async () => {
+	// The delete is answered, the file list and play order queries aren't
+	const { connection, fileManager, logs } = deviceWithFourFiles({
+		replies: {
+			[COMMANDS.QUERY_FILE_LIST]: null,
+			[COMMANDS.QUERY_FILE_ORDER]: null,
+		},
+	});
+
+	const result = fileManager.deleteFileKeepingOrder(2, 1002);
+	await settle();
+	await settle();
+	mock.timers.tick(TIMEOUTS.FILE_LIST);
+	assert.equal(await result, true);
+	assert.ok(connection.sent.includes(COMMANDS.QUERY_FILE_LIST));
+	assert.ok(!connection.sent.includes(COMMANDS.SET_FILE_ORDER));
+	assert.ok(logs.some((line) => line.includes("play order update skipped")));
+});
+
+test("a failing play order after a delete is logged, the delete still counts", async () => {
+	const { connection, fileManager, logs } = deviceWithFourFiles({
+		failTags: [COMMANDS.SET_FILE_ORDER],
+	});
+
+	assert.equal(await fileManager.deleteFileKeepingOrder(2, 1002), true);
+	assert.ok(connection.sent.includes(COMMANDS.QUERY_FILE_LIST));
+	assert.ok(
+		logs.some((line) =>
+			line.includes("Failed to set the play order after the delete"),
+		),
+	);
 });
 
 test("setFileOrder sends C9 per file (count, position, serial, name), then asks for the order", async () => {
