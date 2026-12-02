@@ -70,6 +70,7 @@ def main():
         ('js/dom.js', 'DOM Helpers'),
         ('js/modal-stack.js', 'Modal Stack'),
         ('js/device-settings.js', 'Device Settings Commands'),
+        ('js/movement.js', 'Movement'),
         ('js/state-manager.js', 'State Manager'),
         ('js/ble-manager.js', 'BLE Manager'),
         ('js/rest-proxy.js', 'REST Proxy Client'),

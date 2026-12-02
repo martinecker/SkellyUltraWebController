@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-02T15:45:57.515034
+ * Generated: 2026-12-02T16:04:26.184685
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -14,6 +14,7 @@
  *   - js/dom.js
  *   - js/modal-stack.js
  *   - js/device-settings.js
+ *   - js/movement.js
  *   - js/state-manager.js
  *   - js/ble-manager.js
  *   - js/rest-proxy.js
@@ -1463,6 +1464,104 @@ function buildSetPinAndName(pin, name, wifiPassword = null) {
 		bytes: buildCommand(COMMANDS.SET_PIN_AND_NAME, payload, 8),
 		name: fullName,
 	};
+}
+
+  // ============================================================
+  // Movement (js/movement.js)
+  // ============================================================
+/**
+ * Movement
+ * A file's or the live movement setting is a bitfield, one bit per moving
+ * part of the device type (DEVICE_PROFILES[...].movements), 255 for all.
+ * The live controls, the edit dialog and the file table show it as part
+ * icons; the movement grids are toggle buttons with data-part, where "All"
+ * and the single parts exclude each other.
+ */
+
+/** The movement bits for "everything moves" */
+const ALL_MOVEMENTS = 255;
+
+/**
+ * The parts a movement bitfield sets, in the profile's order. 255 is "all"
+ * when the profile has an "All" button, else every part.
+ * @param {Object} profile - DEVICE_PROFILES entry
+ * @param {number} bits - Movement bitfield
+ * @returns {string[]} Parts, e.g. ["head", "arm"] or ["all"]
+ */
+function partsFromBits(profile, bits) {
+	const movements = profile?.movements ?? [];
+	if (
+		bits === ALL_MOVEMENTS &&
+		movements.some((movement) => movement.part === "all")
+	) {
+		return ["all"];
+	}
+	return movements
+		.filter((movement) => movement.part !== "all" && bits & movement.bit)
+		.map((movement) => movement.part);
+}
+
+/**
+ * The movement bitfield for some parts: 255 if "all" is among them, else
+ * the parts' bits together. Parts the profile doesn't have are left out.
+ * @param {Object} profile - DEVICE_PROFILES entry
+ * @param {string[]} parts
+ * @returns {number}
+ */
+function bitsFromParts(profile, parts) {
+	if (parts.includes("all")) return ALL_MOVEMENTS;
+	return (profile?.movements ?? [])
+		.filter((movement) => parts.includes(movement.part))
+		.reduce((bits, movement) => bits | movement.bit, 0);
+}
+
+/**
+ * The parts selected in a movement grid
+ * @param {Element} grid
+ * @returns {string[]}
+ */
+function selectedParts(grid) {
+	return Array.from(grid?.querySelectorAll("[data-part].selected") ?? []).map(
+		(button) => button.dataset.part,
+	);
+}
+
+/**
+ * Select the buttons of a movement grid for a bitfield
+ * @param {Element} grid
+ * @param {Object} profile - DEVICE_PROFILES entry
+ * @param {number} bits - Movement bitfield
+ */
+function showMovement(grid, profile, bits) {
+	const parts = partsFromBits(profile, bits);
+	for (const button of grid?.querySelectorAll("[data-part]") ?? []) {
+		button.classList.toggle("selected", parts.includes(button.dataset.part));
+	}
+}
+
+/**
+ * Make a movement grid's buttons toggle: "All" clears the single parts and
+ * a single part clears "All". Call again after the buttons are rebuilt.
+ * @param {Element} grid
+ * @param {(parts: string[]) => void} [onChange] - Called with the selected
+ *   parts after each click
+ */
+function bindMovementGrid(grid, onChange) {
+	if (!grid) return;
+	const buttons = Array.from(grid.querySelectorAll("[data-part]"));
+	for (const button of buttons) {
+		button.addEventListener("click", () => {
+			button.classList.toggle("selected");
+			// "All" clears the single parts, a single part clears "All"
+			const isAll = button.dataset.part === "all";
+			for (const other of buttons) {
+				if (other !== button && (isAll || other.dataset.part === "all")) {
+					other.classList.remove("selected");
+				}
+			}
+			onChange?.(selectedParts(grid));
+		});
+	}
 }
 
   // ============================================================
@@ -4853,38 +4952,11 @@ class EditModalManager {
 	}
 
 	/**
-	 * Initialize movement controls
+	 * Bind the movement grid (#edMove); Apply All reads it. Call again after
+	 * the grid's buttons are rebuilt.
 	 */
 	initializeMovementControls() {
-		const edMoveGrid = $("#edMove");
-		if (!edMoveGrid) return;
-
-		const allBtn = edMoveGrid.querySelector('[data-part="all"]');
-		const partBtns = edMoveGrid.querySelectorAll(
-			'[data-part]:not([data-part="all"])',
-		);
-
-		// "All" button handler
-		allBtn?.addEventListener("click", (e) => {
-			e.preventDefault();
-			e.stopPropagation();
-			allBtn.classList.toggle("selected");
-			if (allBtn.classList.contains("selected")) {
-				partBtns.forEach((btn) => {
-					btn.classList.remove("selected");
-				});
-			}
-		});
-
-		// Part button handlers
-		partBtns.forEach((btn) => {
-			btn.addEventListener("click", (e) => {
-				e.preventDefault();
-				e.stopPropagation();
-				btn.classList.toggle("selected");
-				allBtn?.classList.remove("selected");
-			});
-		});
+		bindMovementGrid($("#edMove"));
 	}
 
 	/**
@@ -5125,17 +5197,10 @@ class EditModalManager {
 			this.log("Applying all settings to device...", LOG_CLASSES.INFO);
 
 			// Movement bitfield from the selected toggle icons
-			let actionBits = 0;
-			const grid = $("#edMove");
-			if (grid) {
-				grid.querySelectorAll(".iconToggle.selected").forEach((btn) => {
-					if (btn.getAttribute("data-part") === "all") {
-						actionBits = 255;
-					} else if (actionBits !== 255) {
-						actionBits |= parseInt(btn.dataset.bit || "0", 10);
-					}
-				});
-			}
+			const actionBits = bitsFromParts(
+				this.profile,
+				selectedParts($("#edMove")),
+			);
 
 			const readLight = (ch) => {
 				const prefix = `Light${ch}`;
@@ -5242,27 +5307,8 @@ class EditModalManager {
 			this.showLight(ch, file.lights?.[ch] ?? defaultLight(ch));
 		}
 
-		// Populate movement from action field (bitfield: 0x01=head, 0x02=arm, 0x04=torso, 0xFF=all)
-		const actionBits = file.action || 0;
-		const edMoveGrid = $("#edMove");
-		edMoveGrid?.querySelectorAll(".iconToggle").forEach((btn) => {
-			btn.classList.remove("selected");
-		});
-
-		if (edMoveGrid) {
-			if (actionBits === 255) {
-				edMoveGrid
-					.querySelector('[data-part="all"]')
-					?.classList.add("selected");
-			} else {
-				edMoveGrid
-					.querySelectorAll('[data-part]:not([data-part="all"])')
-					.forEach((btn) => {
-						const bit = parseInt(btn.dataset.bit || "0", 10);
-						if (bit && actionBits & bit) btn.classList.add("selected");
-					});
-			}
-		}
+		// Movement from the action bitfield
+		showMovement($("#edMove"), this.profile, file.action || 0);
 
 		// Update eye grid selection
 		if (this.eyeGrid) {
@@ -7186,59 +7232,22 @@ class LiveControls {
 	}
 
 	/**
-	 * Bind click handlers for a live movement grid.
-	 * Buttons must already be in the DOM with data-part and data-bit attributes.
-	 * @param {string} gridId
+	 * Bind the live movement grid (#liveMove): each change goes to the
+	 * device at once. Call again after the grid's buttons are rebuilt.
 	 */
-	bindMovementGrid(gridId) {
-		const grid = document.getElementById(gridId);
-		if (!grid) return;
-
-		const allBtn = grid.querySelector('[data-part="all"]');
-		const partBtns = Array.from(
-			grid.querySelectorAll('[data-part]:not([data-part="all"])'),
-		);
-
-		const sendMovementCommand = () =>
+	bindMovement() {
+		bindMovementGrid($("#liveMove"), (parts) =>
 			trySend(this.log, "Set movement", async () => {
 				if (!this.connection.isConnected()) return;
-				if (allBtn?.classList.contains("selected")) {
-					await sendSetMovementAction(this.connection, 0, "", 255);
-					this.log("Applied movement: all");
-					return;
-				}
-				const selected = partBtns.filter((b) =>
-					b.classList.contains("selected"),
-				);
-				const bitfield = selected.reduce(
-					(bits, btn) => bits | parseInt(btn.dataset.bit || "0", 10),
-					0,
-				);
-				await sendSetMovementAction(this.connection, 0, "", bitfield);
+				const bits = bitsFromParts(this.profile, parts);
+				await sendSetMovementAction(this.connection, 0, "", bits);
 				this.log(
-					bitfield > 0
-						? `Applied movement: ${selected.map((b) => b.dataset.part).join(", ")}`
+					parts.length > 0
+						? `Applied movement: ${parts.join(", ")}`
 						: "Disabled movement",
 				);
-			});
-
-		allBtn?.addEventListener("click", () => {
-			allBtn.classList.toggle("selected");
-			if (allBtn.classList.contains("selected")) {
-				partBtns.forEach((btn) => {
-					btn.classList.remove("selected");
-				});
-			}
-			sendMovementCommand();
-		});
-
-		partBtns.forEach((btn) => {
-			btn.addEventListener("click", () => {
-				btn.classList.toggle("selected");
-				allBtn?.classList.remove("selected");
-				sendMovementCommand();
-			});
-		});
+			}),
+		);
 	}
 
 	/**
@@ -7276,29 +7285,10 @@ class LiveControls {
 	 * @param {Object} live - state.live
 	 */
 	update(live) {
-		// Update movement icons based on action bitfield
+		// Movement icons from the action bitfield
 		if (live.action != null) {
-			const actionBits = parseInt(live.action, 10);
-			const liveMove = $("#liveMove");
-
-			if (liveMove && !Number.isNaN(actionBits)) {
-				liveMove.querySelectorAll(".iconToggle").forEach((btn) => {
-					btn.classList.remove("selected");
-				});
-
-				if (actionBits === 255) {
-					liveMove
-						.querySelector('[data-part="all"]')
-						?.classList.add("selected");
-				} else {
-					liveMove
-						.querySelectorAll('[data-part]:not([data-part="all"])')
-						.forEach((btn) => {
-							const bit = parseInt(btn.dataset.bit || "0", 10);
-							if (bit && actionBits & bit) btn.classList.add("selected");
-						});
-				}
-			}
+			const bits = parseInt(live.action, 10);
+			if (!Number.isNaN(bits)) showMovement($("#liveMove"), this.profile, bits);
 		}
 
 		// Update eye icon selection
@@ -7918,24 +7908,15 @@ class FileTable {
 				})
 				.join("");
 
-			// Generate movement icons based on action bitfield using current profile
-			let movementIcons = "";
-			const actionBits = file.action || 0;
+			// Movement icons from the action bitfield
 			const profile = this.profile;
-			if (actionBits === 255) {
-				const allMove = profile.movements.find((m) => m.part === "all");
-				if (allMove) {
-					movementIcons = `<img class="eye-thumb" src="${movementIconPath(profile, "all")}" alt="All" title="All movements" />`;
-				}
-			} else {
-				profile.movements
-					.filter((m) => m.part !== "all")
-					.forEach((m) => {
-						if (actionBits & m.bit) {
-							movementIcons += `<img class="eye-thumb" src="${movementIconPath(profile, m.part)}" alt="${m.label}" title="${m.label}" />`;
-						}
-					});
-			}
+			const movementIcons = partsFromBits(profile, file.action || 0)
+				.map((part) => {
+					const { label } = profile.movements.find((m) => m.part === part);
+					const title = part === "all" ? "All movements" : label;
+					return `<img class="eye-thumb" src="${movementIconPath(profile, part)}" alt="${label}" title="${title}" />`;
+				})
+				.join("");
 
 			// Determine if this file is currently playing; its Stop button shows
 			// the time left (a re-render between countdown ticks keeps it)
@@ -8771,7 +8752,7 @@ class SkellyApp {
 			});
 		}
 		// Re-bind live movement grid handlers
-		this.live.bindMovementGrid("liveMove");
+		this.live.bindMovement();
 		// Re-bind edit modal movement handlers
 		this.editModal?.initializeMovementControls();
 

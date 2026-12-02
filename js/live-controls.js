@@ -24,6 +24,7 @@ import {
 	supportsLightScenes,
 } from "./device-settings.js";
 import { $, trySend } from "./dom.js";
+import { bindMovementGrid, bitsFromParts, showMovement } from "./movement.js";
 import {
 	clamp,
 	deviceSpeedToUI,
@@ -532,59 +533,22 @@ export class LiveControls {
 	}
 
 	/**
-	 * Bind click handlers for a live movement grid.
-	 * Buttons must already be in the DOM with data-part and data-bit attributes.
-	 * @param {string} gridId
+	 * Bind the live movement grid (#liveMove): each change goes to the
+	 * device at once. Call again after the grid's buttons are rebuilt.
 	 */
-	bindMovementGrid(gridId) {
-		const grid = document.getElementById(gridId);
-		if (!grid) return;
-
-		const allBtn = grid.querySelector('[data-part="all"]');
-		const partBtns = Array.from(
-			grid.querySelectorAll('[data-part]:not([data-part="all"])'),
-		);
-
-		const sendMovementCommand = () =>
+	bindMovement() {
+		bindMovementGrid($("#liveMove"), (parts) =>
 			trySend(this.log, "Set movement", async () => {
 				if (!this.connection.isConnected()) return;
-				if (allBtn?.classList.contains("selected")) {
-					await sendSetMovementAction(this.connection, 0, "", 255);
-					this.log("Applied movement: all");
-					return;
-				}
-				const selected = partBtns.filter((b) =>
-					b.classList.contains("selected"),
-				);
-				const bitfield = selected.reduce(
-					(bits, btn) => bits | parseInt(btn.dataset.bit || "0", 10),
-					0,
-				);
-				await sendSetMovementAction(this.connection, 0, "", bitfield);
+				const bits = bitsFromParts(this.profile, parts);
+				await sendSetMovementAction(this.connection, 0, "", bits);
 				this.log(
-					bitfield > 0
-						? `Applied movement: ${selected.map((b) => b.dataset.part).join(", ")}`
+					parts.length > 0
+						? `Applied movement: ${parts.join(", ")}`
 						: "Disabled movement",
 				);
-			});
-
-		allBtn?.addEventListener("click", () => {
-			allBtn.classList.toggle("selected");
-			if (allBtn.classList.contains("selected")) {
-				partBtns.forEach((btn) => {
-					btn.classList.remove("selected");
-				});
-			}
-			sendMovementCommand();
-		});
-
-		partBtns.forEach((btn) => {
-			btn.addEventListener("click", () => {
-				btn.classList.toggle("selected");
-				allBtn?.classList.remove("selected");
-				sendMovementCommand();
-			});
-		});
+			}),
+		);
 	}
 
 	/**
@@ -622,29 +586,10 @@ export class LiveControls {
 	 * @param {Object} live - state.live
 	 */
 	update(live) {
-		// Update movement icons based on action bitfield
+		// Movement icons from the action bitfield
 		if (live.action != null) {
-			const actionBits = parseInt(live.action, 10);
-			const liveMove = $("#liveMove");
-
-			if (liveMove && !Number.isNaN(actionBits)) {
-				liveMove.querySelectorAll(".iconToggle").forEach((btn) => {
-					btn.classList.remove("selected");
-				});
-
-				if (actionBits === 255) {
-					liveMove
-						.querySelector('[data-part="all"]')
-						?.classList.add("selected");
-				} else {
-					liveMove
-						.querySelectorAll('[data-part]:not([data-part="all"])')
-						.forEach((btn) => {
-							const bit = parseInt(btn.dataset.bit || "0", 10);
-							if (bit && actionBits & bit) btn.classList.add("selected");
-						});
-				}
-			}
+			const bits = parseInt(live.action, 10);
+			if (!Number.isNaN(bits)) showMovement($("#liveMove"), this.profile, bits);
 		}
 
 		// Update eye icon selection

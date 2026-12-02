@@ -22,6 +22,12 @@ import {
 import { $, trySend } from "./dom.js";
 import { hideModal, showModal } from "./modal-stack.js";
 import {
+	bindMovementGrid,
+	bitsFromParts,
+	selectedParts,
+	showMovement,
+} from "./movement.js";
+import {
 	clamp,
 	deviceSpeedToUI,
 	escapeHtml,
@@ -247,38 +253,11 @@ export class EditModalManager {
 	}
 
 	/**
-	 * Initialize movement controls
+	 * Bind the movement grid (#edMove); Apply All reads it. Call again after
+	 * the grid's buttons are rebuilt.
 	 */
 	initializeMovementControls() {
-		const edMoveGrid = $("#edMove");
-		if (!edMoveGrid) return;
-
-		const allBtn = edMoveGrid.querySelector('[data-part="all"]');
-		const partBtns = edMoveGrid.querySelectorAll(
-			'[data-part]:not([data-part="all"])',
-		);
-
-		// "All" button handler
-		allBtn?.addEventListener("click", (e) => {
-			e.preventDefault();
-			e.stopPropagation();
-			allBtn.classList.toggle("selected");
-			if (allBtn.classList.contains("selected")) {
-				partBtns.forEach((btn) => {
-					btn.classList.remove("selected");
-				});
-			}
-		});
-
-		// Part button handlers
-		partBtns.forEach((btn) => {
-			btn.addEventListener("click", (e) => {
-				e.preventDefault();
-				e.stopPropagation();
-				btn.classList.toggle("selected");
-				allBtn?.classList.remove("selected");
-			});
-		});
+		bindMovementGrid($("#edMove"));
 	}
 
 	/**
@@ -519,17 +498,10 @@ export class EditModalManager {
 			this.log("Applying all settings to device...", LOG_CLASSES.INFO);
 
 			// Movement bitfield from the selected toggle icons
-			let actionBits = 0;
-			const grid = $("#edMove");
-			if (grid) {
-				grid.querySelectorAll(".iconToggle.selected").forEach((btn) => {
-					if (btn.getAttribute("data-part") === "all") {
-						actionBits = 255;
-					} else if (actionBits !== 255) {
-						actionBits |= parseInt(btn.dataset.bit || "0", 10);
-					}
-				});
-			}
+			const actionBits = bitsFromParts(
+				this.profile,
+				selectedParts($("#edMove")),
+			);
 
 			const readLight = (ch) => {
 				const prefix = `Light${ch}`;
@@ -636,27 +608,8 @@ export class EditModalManager {
 			this.showLight(ch, file.lights?.[ch] ?? defaultLight(ch));
 		}
 
-		// Populate movement from action field (bitfield: 0x01=head, 0x02=arm, 0x04=torso, 0xFF=all)
-		const actionBits = file.action || 0;
-		const edMoveGrid = $("#edMove");
-		edMoveGrid?.querySelectorAll(".iconToggle").forEach((btn) => {
-			btn.classList.remove("selected");
-		});
-
-		if (edMoveGrid) {
-			if (actionBits === 255) {
-				edMoveGrid
-					.querySelector('[data-part="all"]')
-					?.classList.add("selected");
-			} else {
-				edMoveGrid
-					.querySelectorAll('[data-part]:not([data-part="all"])')
-					.forEach((btn) => {
-						const bit = parseInt(btn.dataset.bit || "0", 10);
-						if (bit && actionBits & bit) btn.classList.add("selected");
-					});
-			}
-		}
+		// Movement from the action bitfield
+		showMovement($("#edMove"), this.profile, file.action || 0);
 
 		// Update eye grid selection
 		if (this.eyeGrid) {

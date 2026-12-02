@@ -14,6 +14,7 @@ import {
 	movementIconPath,
 } from "./constants.js";
 import { $, trySend } from "./dom.js";
+import { partsFromBits } from "./movement.js";
 import { buildCommand, escapeHtml, intToHex } from "./protocol.js";
 
 /**
@@ -588,24 +589,15 @@ export class FileTable {
 				})
 				.join("");
 
-			// Generate movement icons based on action bitfield using current profile
-			let movementIcons = "";
-			const actionBits = file.action || 0;
+			// Movement icons from the action bitfield
 			const profile = this.profile;
-			if (actionBits === 255) {
-				const allMove = profile.movements.find((m) => m.part === "all");
-				if (allMove) {
-					movementIcons = `<img class="eye-thumb" src="${movementIconPath(profile, "all")}" alt="All" title="All movements" />`;
-				}
-			} else {
-				profile.movements
-					.filter((m) => m.part !== "all")
-					.forEach((m) => {
-						if (actionBits & m.bit) {
-							movementIcons += `<img class="eye-thumb" src="${movementIconPath(profile, m.part)}" alt="${m.label}" title="${m.label}" />`;
-						}
-					});
-			}
+			const movementIcons = partsFromBits(profile, file.action || 0)
+				.map((part) => {
+					const { label } = profile.movements.find((m) => m.part === part);
+					const title = part === "all" ? "All movements" : label;
+					return `<img class="eye-thumb" src="${movementIconPath(profile, part)}" alt="${label}" title="${title}" />`;
+				})
+				.join("");
 
 			// Determine if this file is currently playing; its Stop button shows
 			// the time left (a re-render between countdown ticks keeps it)

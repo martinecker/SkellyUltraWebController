@@ -397,7 +397,7 @@ class SkellyApp {
 			});
 		}
 		// Re-bind live movement grid handlers
-		this.live.bindMovementGrid("liveMove");
+		this.live.bindMovement();
 		// Re-bind edit modal movement handlers
 		this.editModal?.initializeMovementControls();
 
