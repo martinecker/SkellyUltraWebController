@@ -157,7 +157,7 @@ export class BLEManager {
 					// Clear connecting flag on success
 					this.isConnecting = false;
 
-					return true;
+					return;
 				} catch (error) {
 					lastError = error;
 

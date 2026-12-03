@@ -170,7 +170,7 @@ export class TransferModalManager {
 	/**
 	 * Log to the main logger
 	 */
-	log(message, className = "normal") {
+	log(message, className = LOG_CLASSES.NORMAL) {
 		this.mainLogger(message, className);
 	}
 
@@ -794,7 +794,7 @@ export class TransferModalManager {
 			if (conflict) {
 				const confirmed = await this.showOverwriteConfirmation(conflict.name);
 				if (!confirmed) {
-					this.log("Upload cancelled by user", LOG_CLASSES.INFO);
+					this.log("Upload cancelled by user");
 					return false;
 				}
 			}

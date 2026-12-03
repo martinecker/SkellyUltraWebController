@@ -41,8 +41,14 @@ function defaultLight(channel) {
  * Edit Modal Manager Class
  */
 export class EditModalManager {
-	constructor(bleManager, stateManager, fileManager, logger) {
-		this.connection = bleManager;
+	/**
+	 * @param {ConnectionManager} connection - Sends to the device
+	 * @param {StateManager} stateManager
+	 * @param {FileManager} fileManager
+	 * @param {Function} logger
+	 */
+	constructor(connection, stateManager, fileManager, logger) {
+		this.connection = connection;
 		this.state = stateManager;
 		this.fileManager = fileManager;
 		this.mainLogger = logger;
@@ -92,14 +98,14 @@ export class EditModalManager {
 	/**
 	 * Log to both main log and edit modal log
 	 */
-	log(message, className = "normal") {
+	log(message, className = LOG_CLASSES.NORMAL) {
 		// Log to main page
 		this.mainLogger(message, className);
 
 		// Also log to edit modal if open
 		if (this.logElement) {
 			const div = document.createElement("div");
-			div.className = `line ${className}`;
+			div.className = `line ${className || "normal"}`;
 			const time = new Date().toLocaleTimeString();
 			div.textContent = `[${time}] ${message}`;
 			this.logElement.appendChild(div);
@@ -260,7 +266,7 @@ export class EditModalManager {
 			const cluster = Math.max(0, parseInt($("#edCluster")?.value || "0", 10));
 			const name = ($("#edName")?.value || "").trim();
 
-			this.log("Applying all settings to device...", LOG_CLASSES.INFO);
+			this.log("Applying all settings to device...");
 
 			// Movement bitfield from the selected toggle icons
 			const actionBits = bitsFromParts(
@@ -303,7 +309,6 @@ export class EditModalManager {
 
 			this.log(
 				`All settings applied successfully for file "${name || "(no name)"}"`,
-				LOG_CLASSES.SUCCESS,
 			);
 
 			// Refresh the file list to show updated data

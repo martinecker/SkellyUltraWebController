@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-03T15:11:20.832260
+ * Generated: 2026-12-03T15:46:28.190137
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -1118,11 +1118,14 @@ function dropHidden() {
   // ============================================================
 /**
  * Device Settings Commands
- * Convenience wrappers for the per-file light/movement/eye setting commands
- * (AAF2/F3/F4/F6/F9/CA), which all share the same cluster+filename addressing
- * scheme. Centralizes payload construction so callers (Apply All in the edit
- * modal, and the post-overwrite settings restore in the file manager) don't
- * each reimplement it.
+ * Builds and sends the per-file and live setting commands: the light,
+ * movement and eye commands (AAF2/F3/F4/F6/F9/CA), which address a file by
+ * cluster and name (cluster 0 and no name: live), and F1, which sets all
+ * lights and the light scene at once by cluster alone. Callers (Apply All in
+ * the edit dialog, the settings restore after an overwrite, live mode) don't
+ * each build the payloads themselves. Also the light scene helpers (which
+ * firmware has scenes, a scene's colors) and the classic Bluetooth PIN and
+ * name command (AAFB) of the device panel, with its name checks.
  */
 
 /**
@@ -1150,7 +1153,8 @@ function sendFileSetting(connection, tag, cluster, fileName, dataHex) {
 
 /**
  * Send movement animation (CA).
- * @param {number} actionBits - Bitfield (0x01 head, 0x02 arm, 0x04 torso, 0xFF all)
+ * @param {number} actionBits - Movement bitfield: one bit per moving part of
+ *   the device type (DEVICE_PROFILES[...].movements), 255 for all
  */
 function sendSetMovementAction(
 	connection,
@@ -1323,8 +1327,10 @@ function buildSetAllLights(
 /**
  * The current light scene, to send when setting all lights at once (F1), or
  * null when the lights must go out channel by channel instead: firmware
- * without F1 (or not read yet), or a scene that isn't known. F1 always sets the scene too, so sending the one the file
- * (or the device) already has keeps a Halloween or Christmas scene on.
+ * without F1 (or not read yet), or no scene reported (none in the file list).
+ * F1 always sets the scene too, so sending the one the file (or the device)
+ * already has keeps a Halloween or Christmas scene on. A scene number this
+ * page doesn't know goes back as it is, so a newer scene stays on as well.
  *
  * @param {string} deviceType - DEVICE_PROFILES key
  * @param {string|number|null} version - Firmware ("v68") or null
@@ -1443,8 +1449,9 @@ async function applyFileSettings(
 	}
 
 	// Devices can report up to 6 light channels; how many are actually used
-	// depends on the device type (currently 1 for Lily, 2 for Skelly), so
-	// iterate whatever the caller provides rather than assuming a fixed count.
+	// depends on the device type (DEVICE_PROFILES[...].lights: 2 for the
+	// Ultra Skelly, 1 for the others), so iterate whatever the caller
+	// provides rather than assuming a fixed count.
 	const lights = settings.lights || [];
 	if (scene != null && allChannelsComplete(lights)) {
 		// F1 has no file name: it addresses the file by cluster alone
@@ -2602,7 +2609,7 @@ class BLEManager {
 					// Clear connecting flag on success
 					this.isConnecting = false;
 
-					return true;
+					return;
 				} catch (error) {
 					lastError = error;
 
@@ -2913,21 +2920,23 @@ class RestProxy {
 	/**
 	 * Connect to a BLE device via REST proxy
 	 * @param {string} baseUrl - REST server base URL (e.g., "http://localhost:8765")
-	 * @param {string} deviceAddress - Device MAC address or name filter
+	 * @param {string} [nameOrAddress] - The device's MAC address, or a name
+	 *   filter (the server connects to the first device that matches); empty
+	 *   for any device
 	 * @returns {Promise<void>}
 	 */
-	async connect(baseUrl, deviceAddress = "") {
+	async connect(baseUrl, nameOrAddress = "") {
 		try {
 			this.baseUrl = baseUrl.replace(/\/$/, ""); // Remove trailing slash
 
 			// Prepare connect request
 			const requestBody = {};
-			if (deviceAddress.trim()) {
+			if (nameOrAddress.trim()) {
 				// If it looks like a MAC address, use address field, otherwise use name_filter
-				if (deviceAddress.match(/^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/i)) {
-					requestBody.address = deviceAddress.trim();
+				if (nameOrAddress.match(/^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/i)) {
+					requestBody.address = nameOrAddress.trim();
 				} else {
-					requestBody.name_filter = deviceAddress.trim();
+					requestBody.name_filter = nameOrAddress.trim();
 				}
 			}
 
@@ -2967,8 +2976,6 @@ class RestProxy {
 
 			// Start keepalive
 			this.startKeepalive();
-
-			return true;
 		} catch (error) {
 			this.log(
 				`REST proxy connect error: ${error.message}`,
@@ -3337,12 +3344,14 @@ class ConnectionManager {
 	 * Connect to a device
 	 * @param {Object} options - Connection options
 	 * @param {string} options.type - Connection type ('direct' or 'rest')
-	 * @param {string} options.nameFilter - Optional device name filter
+	 * @param {string} [options.nameOrAddress] - Which device: a name prefix
+	 *   for the browser's device picker (direct), or a MAC address or name
+	 *   filter for the REST server; empty for any device
 	 * @param {string} options.restUrl - REST server URL (required if type is 'rest')
 	 * @returns {Promise<void>}
 	 */
 	async connect(options) {
-		const { type, nameFilter = "", restUrl = "" } = options;
+		const { type, nameOrAddress = "", restUrl = "" } = options;
 
 		// Disconnect any existing connection
 		if (this.activeConnection) {
@@ -3372,17 +3381,15 @@ class ConnectionManager {
 		this.connectionType = type;
 		try {
 			if (type === ConnectionType.REST_PROXY) {
-				await this.restProxy.connect(restUrl, nameFilter);
+				await this.restProxy.connect(restUrl, nameOrAddress);
 			} else {
-				await this.bleManager.connect(nameFilter);
+				await this.bleManager.connect(nameOrAddress);
 			}
 		} catch (error) {
 			this.activeConnection = null;
 			this.connectionType = null;
 			throw error;
 		}
-
-		return true;
 	}
 
 	/**
@@ -3715,10 +3722,7 @@ class Uploader {
 			override >= TRANSFER_CONFIG.MIN_CHUNK_SIZE &&
 			override <= TRANSFER_CONFIG.MAX_CHUNK_SIZE
 		) {
-			this.log(
-				`Using override chunk size: ${override} bytes`,
-				LOG_CLASSES.INFO,
-			);
+			this.log(`Using override chunk size: ${override} bytes`);
 			return override;
 		}
 
@@ -3728,13 +3732,13 @@ class Uploader {
 			mtu > 0
 				? `Using MTU-based chunk size: ${chunkSize} bytes (MTU=${mtu})`
 				: `Using default chunk size: ${chunkSize} bytes (MTU unknown)`,
-			LOG_CLASSES.INFO,
 		);
 		return chunkSize;
 	}
 
 	/**
-	 * Pause between chunks: the override if it's in range, else 100 ms
+	 * Pause between chunks: the override if it's in range, else
+	 * TRANSFER_CONFIG.CHUNK_DELAY_MS
 	 * @param {number|null} override - Optional override from the user (ms)
 	 * @returns {number} Pause in ms
 	 */
@@ -3744,7 +3748,7 @@ class Uploader {
 			override >= TRANSFER_CONFIG.MIN_CHUNK_DELAY_MS &&
 			override <= TRANSFER_CONFIG.MAX_CHUNK_DELAY_MS
 		) {
-			this.log(`Using override chunk delay: ${override} ms`, LOG_CLASSES.INFO);
+			this.log(`Using override chunk delay: ${override} ms`);
 			return override;
 		}
 		return TRANSFER_CONFIG.CHUNK_DELAY_MS;
@@ -4122,12 +4126,18 @@ class Uploader {
  * The device's files
  */
 class FileManager {
-	constructor(bleManager, stateManager, logger, progressCallback = null) {
-		this.connection = bleManager;
+	/**
+	 * @param {ConnectionManager} connection - Sends to the device
+	 * @param {StateManager} stateManager
+	 * @param {Function} logger
+	 * @param {Function} [progressCallback] - Upload progress (see Uploader)
+	 */
+	constructor(connection, stateManager, logger, progressCallback = null) {
+		this.connection = connection;
 		this.state = stateManager;
 		this.log = logger;
 		this.uploader = new Uploader(
-			bleManager,
+			connection,
 			stateManager,
 			logger,
 			progressCallback,
@@ -4483,7 +4493,6 @@ class FileManager {
 
 		this.log(
 			`Device changed the play order from ${JSON.stringify(previous)} to ${JSON.stringify(current)} on upload; setting ${JSON.stringify(wanted)}`,
-			LOG_CLASSES.INFO,
 		);
 		try {
 			await this.setFileOrder(wanted);
@@ -4497,7 +4506,8 @@ class FileManager {
 
 	/**
 	 * Wait until the named file appears in the file list state, or timeout.
-	 * Used after upload to obtain the device-assigned cluster for the file.
+	 * Used after an overwrite to check the restored settings in the
+	 * refreshed list (the restore itself uses the file's old cluster).
 	 * @param {string} fileName
 	 * @param {number} timeoutMs
 	 * @returns {Promise<Object|null>} File object or null on timeout
@@ -4518,7 +4528,7 @@ class FileManager {
 	 * @returns {Promise<void>}
 	 */
 	async restoreFileSettings(cluster, fileName, savedFile) {
-		this.log("Restoring saved settings after overwrite...", LOG_CLASSES.INFO);
+		this.log("Restoring saved settings after overwrite...");
 
 		// The raw file record can carry up to 6 light channel slots regardless
 		// of device type; only restore as many as this device actually has.
@@ -4545,7 +4555,7 @@ class FileManager {
 			},
 		);
 
-		this.log("Settings restored ✔", LOG_CLASSES.INFO);
+		this.log("Settings restored ✔");
 	}
 
 	/**
@@ -4601,7 +4611,7 @@ class FileManager {
 				LOG_CLASSES.WARNING,
 			);
 		} else {
-			this.log("Restored settings verified ✔", LOG_CLASSES.INFO);
+			this.log("Restored settings verified ✔");
 		}
 	}
 
@@ -4662,7 +4672,6 @@ class FileManager {
 		if (newOrder.length === 0) return true;
 		this.log(
 			`Updating play order with renumbered serials: ${JSON.stringify(newOrder)}`,
-			LOG_CLASSES.INFO,
 		);
 		try {
 			await this.setFileOrder(newOrder);
@@ -4686,10 +4695,7 @@ class FileManager {
 		}
 
 		const enabledCount = enabledSerials.length;
-		this.log(
-			`Updating file order with ${enabledCount} enabled files...`,
-			LOG_CLASSES.INFO,
-		);
+		this.log(`Updating file order with ${enabledCount} enabled files...`);
 
 		// Validate all files first before sending any commands
 		for (const serial of enabledSerials) {
@@ -4733,7 +4739,6 @@ class FileManager {
 			);
 			this.log(
 				`Set order: serial=${serial} position=${fileOrder}/${enabledCount}`,
-				LOG_CLASSES.INFO,
 			);
 
 			// Give the device a moment between commands
@@ -4741,7 +4746,7 @@ class FileManager {
 		}
 
 		// Query the new order from device
-		this.log("Querying updated file order...", LOG_CLASSES.INFO);
+		this.log("Querying updated file order...");
 		await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8));
 	}
 }
@@ -5317,8 +5322,14 @@ function defaultLight(channel) {
  * Edit Modal Manager Class
  */
 class EditModalManager {
-	constructor(bleManager, stateManager, fileManager, logger) {
-		this.connection = bleManager;
+	/**
+	 * @param {ConnectionManager} connection - Sends to the device
+	 * @param {StateManager} stateManager
+	 * @param {FileManager} fileManager
+	 * @param {Function} logger
+	 */
+	constructor(connection, stateManager, fileManager, logger) {
+		this.connection = connection;
 		this.state = stateManager;
 		this.fileManager = fileManager;
 		this.mainLogger = logger;
@@ -5368,14 +5379,14 @@ class EditModalManager {
 	/**
 	 * Log to both main log and edit modal log
 	 */
-	log(message, className = "normal") {
+	log(message, className = LOG_CLASSES.NORMAL) {
 		// Log to main page
 		this.mainLogger(message, className);
 
 		// Also log to edit modal if open
 		if (this.logElement) {
 			const div = document.createElement("div");
-			div.className = `line ${className}`;
+			div.className = `line ${className || "normal"}`;
 			const time = new Date().toLocaleTimeString();
 			div.textContent = `[${time}] ${message}`;
 			this.logElement.appendChild(div);
@@ -5536,7 +5547,7 @@ class EditModalManager {
 			const cluster = Math.max(0, parseInt($("#edCluster")?.value || "0", 10));
 			const name = ($("#edName")?.value || "").trim();
 
-			this.log("Applying all settings to device...", LOG_CLASSES.INFO);
+			this.log("Applying all settings to device...");
 
 			// Movement bitfield from the selected toggle icons
 			const actionBits = bitsFromParts(
@@ -5579,7 +5590,6 @@ class EditModalManager {
 
 			this.log(
 				`All settings applied successfully for file "${name || "(no name)"}"`,
-				LOG_CLASSES.SUCCESS,
 			);
 
 			// Refresh the file list to show updated data
@@ -5805,7 +5815,7 @@ class TransferModalManager {
 	/**
 	 * Log to the main logger
 	 */
-	log(message, className = "normal") {
+	log(message, className = LOG_CLASSES.NORMAL) {
 		this.mainLogger(message, className);
 	}
 
@@ -6429,7 +6439,7 @@ class TransferModalManager {
 			if (conflict) {
 				const confirmed = await this.showOverwriteConfirmation(conflict.name);
 				if (!confirmed) {
-					this.log("Upload cancelled by user", LOG_CLASSES.INFO);
+					this.log("Upload cancelled by user");
 					return false;
 				}
 			}
@@ -6893,7 +6903,7 @@ class ConnectDialog {
 		try {
 			const connectionOptions = {
 				type: options.connectionType || ConnectionType.DIRECT_BLE,
-				nameFilter: options.nameFilter || options.deviceAddress || "",
+				nameOrAddress: options.deviceAddress || options.nameFilter || "",
 				restUrl: options.restUrl || "",
 			};
 
@@ -7642,10 +7652,7 @@ class FileTable {
 		this.state.updateDevice({ order: enabledSerials });
 		this.state.notify("files"); // This will re-render the table with new numbers
 
-		this.log(
-			`Reordered files: ${enabledSerials.length} files`,
-			LOG_CLASSES.INFO,
-		);
+		this.log(`Reordered files: ${enabledSerials.length} files`);
 		await trySend(this.log, "Set play order", () =>
 			this.fileManager.setFileOrder(enabledSerials),
 		);
@@ -7675,10 +7682,7 @@ class FileTable {
 		this.state.updateDevice({ order: enabledSerials });
 		this.state.notify("files");
 
-		this.log(
-			`Updating file order: ${enabledSerials.length} files enabled`,
-			LOG_CLASSES.INFO,
-		);
+		this.log(`Updating file order: ${enabledSerials.length} files enabled`);
 		await trySend(this.log, "Set play order", () =>
 			this.fileManager.setFileOrder(enabledSerials),
 		);
@@ -7976,7 +7980,7 @@ class DevicePanel {
 				return;
 			}
 
-			this.log("Executing all queries...", LOG_CLASSES.INFO);
+			this.log("Executing all queries...");
 			const queries = [
 				COMMANDS.QUERY_DEVICE_PARAMS,
 				COMMANDS.QUERY_LIVE_MODE,
@@ -7994,7 +7998,7 @@ class DevicePanel {
 					this.connection.pause(100);
 				}
 			});
-			if (sent) this.log("All queries completed", LOG_CLASSES.SUCCESS);
+			if (sent) this.log("All queries completed");
 		});
 
 		// Raw command send button
@@ -8873,7 +8877,7 @@ class SkellyApp {
 
 		downloadBlob(filename, new Blob([logContent], { type: "text/plain" }));
 
-		this.logger.log(`Log saved to ${filename}`, LOG_CLASSES.INFO);
+		this.logger.log(`Log saved to ${filename}`);
 	}
 
 	/**

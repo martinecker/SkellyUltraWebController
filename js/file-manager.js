@@ -25,12 +25,18 @@ import { sendAndWait, Uploader } from "./upload.js";
  * The device's files
  */
 export class FileManager {
-	constructor(bleManager, stateManager, logger, progressCallback = null) {
-		this.connection = bleManager;
+	/**
+	 * @param {ConnectionManager} connection - Sends to the device
+	 * @param {StateManager} stateManager
+	 * @param {Function} logger
+	 * @param {Function} [progressCallback] - Upload progress (see Uploader)
+	 */
+	constructor(connection, stateManager, logger, progressCallback = null) {
+		this.connection = connection;
 		this.state = stateManager;
 		this.log = logger;
 		this.uploader = new Uploader(
-			bleManager,
+			connection,
 			stateManager,
 			logger,
 			progressCallback,
@@ -386,7 +392,6 @@ export class FileManager {
 
 		this.log(
 			`Device changed the play order from ${JSON.stringify(previous)} to ${JSON.stringify(current)} on upload; setting ${JSON.stringify(wanted)}`,
-			LOG_CLASSES.INFO,
 		);
 		try {
 			await this.setFileOrder(wanted);
@@ -400,7 +405,8 @@ export class FileManager {
 
 	/**
 	 * Wait until the named file appears in the file list state, or timeout.
-	 * Used after upload to obtain the device-assigned cluster for the file.
+	 * Used after an overwrite to check the restored settings in the
+	 * refreshed list (the restore itself uses the file's old cluster).
 	 * @param {string} fileName
 	 * @param {number} timeoutMs
 	 * @returns {Promise<Object|null>} File object or null on timeout
@@ -421,7 +427,7 @@ export class FileManager {
 	 * @returns {Promise<void>}
 	 */
 	async restoreFileSettings(cluster, fileName, savedFile) {
-		this.log("Restoring saved settings after overwrite...", LOG_CLASSES.INFO);
+		this.log("Restoring saved settings after overwrite...");
 
 		// The raw file record can carry up to 6 light channel slots regardless
 		// of device type; only restore as many as this device actually has.
@@ -448,7 +454,7 @@ export class FileManager {
 			},
 		);
 
-		this.log("Settings restored ✔", LOG_CLASSES.INFO);
+		this.log("Settings restored ✔");
 	}
 
 	/**
@@ -504,7 +510,7 @@ export class FileManager {
 				LOG_CLASSES.WARNING,
 			);
 		} else {
-			this.log("Restored settings verified ✔", LOG_CLASSES.INFO);
+			this.log("Restored settings verified ✔");
 		}
 	}
 
@@ -565,7 +571,6 @@ export class FileManager {
 		if (newOrder.length === 0) return true;
 		this.log(
 			`Updating play order with renumbered serials: ${JSON.stringify(newOrder)}`,
-			LOG_CLASSES.INFO,
 		);
 		try {
 			await this.setFileOrder(newOrder);
@@ -589,10 +594,7 @@ export class FileManager {
 		}
 
 		const enabledCount = enabledSerials.length;
-		this.log(
-			`Updating file order with ${enabledCount} enabled files...`,
-			LOG_CLASSES.INFO,
-		);
+		this.log(`Updating file order with ${enabledCount} enabled files...`);
 
 		// Validate all files first before sending any commands
 		for (const serial of enabledSerials) {
@@ -636,7 +638,6 @@ export class FileManager {
 			);
 			this.log(
 				`Set order: serial=${serial} position=${fileOrder}/${enabledCount}`,
-				LOG_CLASSES.INFO,
 			);
 
 			// Give the device a moment between commands
@@ -644,7 +645,7 @@ export class FileManager {
 		}
 
 		// Query the new order from device
-		this.log("Querying updated file order...", LOG_CLASSES.INFO);
+		this.log("Querying updated file order...");
 		await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8));
 	}
 }

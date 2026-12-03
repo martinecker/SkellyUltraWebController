@@ -156,21 +156,23 @@ export class RestProxy {
 	/**
 	 * Connect to a BLE device via REST proxy
 	 * @param {string} baseUrl - REST server base URL (e.g., "http://localhost:8765")
-	 * @param {string} deviceAddress - Device MAC address or name filter
+	 * @param {string} [nameOrAddress] - The device's MAC address, or a name
+	 *   filter (the server connects to the first device that matches); empty
+	 *   for any device
 	 * @returns {Promise<void>}
 	 */
-	async connect(baseUrl, deviceAddress = "") {
+	async connect(baseUrl, nameOrAddress = "") {
 		try {
 			this.baseUrl = baseUrl.replace(/\/$/, ""); // Remove trailing slash
 
 			// Prepare connect request
 			const requestBody = {};
-			if (deviceAddress.trim()) {
+			if (nameOrAddress.trim()) {
 				// If it looks like a MAC address, use address field, otherwise use name_filter
-				if (deviceAddress.match(/^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/i)) {
-					requestBody.address = deviceAddress.trim();
+				if (nameOrAddress.match(/^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/i)) {
+					requestBody.address = nameOrAddress.trim();
 				} else {
-					requestBody.name_filter = deviceAddress.trim();
+					requestBody.name_filter = nameOrAddress.trim();
 				}
 			}
 
@@ -210,8 +212,6 @@ export class RestProxy {
 
 			// Start keepalive
 			this.startKeepalive();
-
-			return true;
 		} catch (error) {
 			this.log(
 				`REST proxy connect error: ${error.message}`,

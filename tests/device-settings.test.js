@@ -208,7 +208,7 @@ test("file settings fall back per channel when a light can't go in F1", async ()
 	assert.ok(connection.tags.includes("AAF2"));
 });
 
-test("F1 only for firmware that has it, and a known scene", () => {
+test("F1 only for firmware that has it, and a reported scene", () => {
 	const { SKELLY, SKELLY_12FT } = DEVICE_TYPES;
 	assert.equal(currentLightScene(SKELLY, "v68", LIGHT_SCENES.CHRISTMAS), 2);
 	assert.equal(currentLightScene(SKELLY, "v68", LIGHT_SCENES.CUSTOM), 0);
@@ -227,6 +227,9 @@ test("F1 only for firmware that has it, and a known scene", () => {
 		currentLightScene(SKELLY_12FT, "v14", LIGHT_SCENES.HALLOWEEN),
 		1,
 	);
+	// A scene this page doesn't know (newer firmware) is kept as it is
+	assert.equal(currentLightScene(SKELLY, "v68", 5), 5);
+	assert.equal(currentLightScene(SKELLY, "v68", 1.5), null);
 });
 
 test("scene picker only on firmware with scenes and F1", () => {

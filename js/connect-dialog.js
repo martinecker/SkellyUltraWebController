@@ -310,7 +310,7 @@ export class ConnectDialog {
 		try {
 			const connectionOptions = {
 				type: options.connectionType || ConnectionType.DIRECT_BLE,
-				nameFilter: options.nameFilter || options.deviceAddress || "",
+				nameOrAddress: options.deviceAddress || options.nameFilter || "",
 				restUrl: options.restUrl || "",
 			};
 

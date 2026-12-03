@@ -387,10 +387,7 @@ export class FileTable {
 		this.state.updateDevice({ order: enabledSerials });
 		this.state.notify("files"); // This will re-render the table with new numbers
 
-		this.log(
-			`Reordered files: ${enabledSerials.length} files`,
-			LOG_CLASSES.INFO,
-		);
+		this.log(`Reordered files: ${enabledSerials.length} files`);
 		await trySend(this.log, "Set play order", () =>
 			this.fileManager.setFileOrder(enabledSerials),
 		);
@@ -420,10 +417,7 @@ export class FileTable {
 		this.state.updateDevice({ order: enabledSerials });
 		this.state.notify("files");
 
-		this.log(
-			`Updating file order: ${enabledSerials.length} files enabled`,
-			LOG_CLASSES.INFO,
-		);
+		this.log(`Updating file order: ${enabledSerials.length} files enabled`);
 		await trySend(this.log, "Set play order", () =>
 			this.fileManager.setFileOrder(enabledSerials),
 		);

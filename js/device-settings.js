@@ -1,10 +1,13 @@
 /**
  * Device Settings Commands
- * Convenience wrappers for the per-file light/movement/eye setting commands
- * (AAF2/F3/F4/F6/F9/CA), which all share the same cluster+filename addressing
- * scheme. Centralizes payload construction so callers (Apply All in the edit
- * modal, and the post-overwrite settings restore in the file manager) don't
- * each reimplement it.
+ * Builds and sends the per-file and live setting commands: the light,
+ * movement and eye commands (AAF2/F3/F4/F6/F9/CA), which address a file by
+ * cluster and name (cluster 0 and no name: live), and F1, which sets all
+ * lights and the light scene at once by cluster alone. Callers (Apply All in
+ * the edit dialog, the settings restore after an overwrite, live mode) don't
+ * each build the payloads themselves. Also the light scene helpers (which
+ * firmware has scenes, a scene's colors) and the classic Bluetooth PIN and
+ * name command (AAFB) of the device panel, with its name checks.
  */
 
 import {
@@ -50,7 +53,8 @@ export function sendFileSetting(connection, tag, cluster, fileName, dataHex) {
 
 /**
  * Send movement animation (CA).
- * @param {number} actionBits - Bitfield (0x01 head, 0x02 arm, 0x04 torso, 0xFF all)
+ * @param {number} actionBits - Movement bitfield: one bit per moving part of
+ *   the device type (DEVICE_PROFILES[...].movements), 255 for all
  */
 export function sendSetMovementAction(
 	connection,
@@ -223,8 +227,10 @@ export function buildSetAllLights(
 /**
  * The current light scene, to send when setting all lights at once (F1), or
  * null when the lights must go out channel by channel instead: firmware
- * without F1 (or not read yet), or a scene that isn't known. F1 always sets the scene too, so sending the one the file
- * (or the device) already has keeps a Halloween or Christmas scene on.
+ * without F1 (or not read yet), or no scene reported (none in the file list).
+ * F1 always sets the scene too, so sending the one the file (or the device)
+ * already has keeps a Halloween or Christmas scene on. A scene number this
+ * page doesn't know goes back as it is, so a newer scene stays on as well.
  *
  * @param {string} deviceType - DEVICE_PROFILES key
  * @param {string|number|null} version - Firmware ("v68") or null
@@ -343,8 +349,9 @@ export async function applyFileSettings(
 	}
 
 	// Devices can report up to 6 light channels; how many are actually used
-	// depends on the device type (currently 1 for Lily, 2 for Skelly), so
-	// iterate whatever the caller provides rather than assuming a fixed count.
+	// depends on the device type (DEVICE_PROFILES[...].lights: 2 for the
+	// Ultra Skelly, 1 for the others), so iterate whatever the caller
+	// provides rather than assuming a fixed count.
 	const lights = settings.lights || [];
 	if (scene != null && allChannelsComplete(lights)) {
 		// F1 has no file name: it addresses the file by cluster alone

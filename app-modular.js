@@ -600,7 +600,7 @@ class SkellyApp {
 
 		downloadBlob(filename, new Blob([logContent], { type: "text/plain" }));
 
-		this.logger.log(`Log saved to ${filename}`, LOG_CLASSES.INFO);
+		this.logger.log(`Log saved to ${filename}`);
 	}
 
 	/**

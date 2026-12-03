@@ -168,10 +168,7 @@ export class Uploader {
 			override >= TRANSFER_CONFIG.MIN_CHUNK_SIZE &&
 			override <= TRANSFER_CONFIG.MAX_CHUNK_SIZE
 		) {
-			this.log(
-				`Using override chunk size: ${override} bytes`,
-				LOG_CLASSES.INFO,
-			);
+			this.log(`Using override chunk size: ${override} bytes`);
 			return override;
 		}
 
@@ -181,13 +178,13 @@ export class Uploader {
 			mtu > 0
 				? `Using MTU-based chunk size: ${chunkSize} bytes (MTU=${mtu})`
 				: `Using default chunk size: ${chunkSize} bytes (MTU unknown)`,
-			LOG_CLASSES.INFO,
 		);
 		return chunkSize;
 	}
 
 	/**
-	 * Pause between chunks: the override if it's in range, else 100 ms
+	 * Pause between chunks: the override if it's in range, else
+	 * TRANSFER_CONFIG.CHUNK_DELAY_MS
 	 * @param {number|null} override - Optional override from the user (ms)
 	 * @returns {number} Pause in ms
 	 */
@@ -197,7 +194,7 @@ export class Uploader {
 			override >= TRANSFER_CONFIG.MIN_CHUNK_DELAY_MS &&
 			override <= TRANSFER_CONFIG.MAX_CHUNK_DELAY_MS
 		) {
-			this.log(`Using override chunk delay: ${override} ms`, LOG_CLASSES.INFO);
+			this.log(`Using override chunk delay: ${override} ms`);
 			return override;
 		}
 		return TRANSFER_CONFIG.CHUNK_DELAY_MS;

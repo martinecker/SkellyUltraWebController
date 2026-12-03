@@ -78,7 +78,7 @@ export class DevicePanel {
 				return;
 			}
 
-			this.log("Executing all queries...", LOG_CLASSES.INFO);
+			this.log("Executing all queries...");
 			const queries = [
 				COMMANDS.QUERY_DEVICE_PARAMS,
 				COMMANDS.QUERY_LIVE_MODE,
@@ -96,7 +96,7 @@ export class DevicePanel {
 					this.connection.pause(100);
 				}
 			});
-			if (sent) this.log("All queries completed", LOG_CLASSES.SUCCESS);
+			if (sent) this.log("All queries completed");
 		});
 
 		// Raw command send button

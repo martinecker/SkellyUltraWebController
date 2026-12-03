@@ -75,12 +75,14 @@ export class ConnectionManager {
 	 * Connect to a device
 	 * @param {Object} options - Connection options
 	 * @param {string} options.type - Connection type ('direct' or 'rest')
-	 * @param {string} options.nameFilter - Optional device name filter
+	 * @param {string} [options.nameOrAddress] - Which device: a name prefix
+	 *   for the browser's device picker (direct), or a MAC address or name
+	 *   filter for the REST server; empty for any device
 	 * @param {string} options.restUrl - REST server URL (required if type is 'rest')
 	 * @returns {Promise<void>}
 	 */
 	async connect(options) {
-		const { type, nameFilter = "", restUrl = "" } = options;
+		const { type, nameOrAddress = "", restUrl = "" } = options;
 
 		// Disconnect any existing connection
 		if (this.activeConnection) {
@@ -110,17 +112,15 @@ export class ConnectionManager {
 		this.connectionType = type;
 		try {
 			if (type === ConnectionType.REST_PROXY) {
-				await this.restProxy.connect(restUrl, nameFilter);
+				await this.restProxy.connect(restUrl, nameOrAddress);
 			} else {
-				await this.bleManager.connect(nameFilter);
+				await this.bleManager.connect(nameOrAddress);
 			}
 		} catch (error) {
 			this.activeConnection = null;
 			this.connectionType = null;
 			throw error;
 		}
-
-		return true;
 	}
 
 	/**
