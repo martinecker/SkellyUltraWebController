@@ -146,6 +146,7 @@ Use the [Skelly Ultra REST Server](https://github.com/martinecker/SkellyUltra/tr
 - `protocol-parser.js`: Protocol parsing and command building
 - `rest-proxy.js`: Handles communication with the REST server used as BLE proxy
 - `state-manager.js`: Centralized application state
+- `stored-settings.js`: Settings kept in the browser across page loads
 - `transfer-modal.js`: File transfer and TTS interface logic
 - `upload.js`: The upload protocol, with lost-chunk handling and retries
 

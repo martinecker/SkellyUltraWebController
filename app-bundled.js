@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-02T16:17:25.405633
+ * Generated: 2026-12-03T15:11:20.832260
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -12,6 +12,7 @@
  *   - js/constants.js
  *   - js/protocol.js
  *   - js/dom.js
+ *   - js/stored-settings.js
  *   - js/modal-stack.js
  *   - js/device-settings.js
  *   - js/movement.js
@@ -904,6 +905,20 @@ function parsePlayOrder(hex) {
 const $ = (selector) => document.querySelector(selector);
 
 /**
+ * Hand data to the browser as a file download
+ * @param {string} fileName - Suggested name of the saved file
+ * @param {Blob} blob
+ */
+function downloadBlob(fileName, blob) {
+	const url = URL.createObjectURL(blob);
+	const link = document.createElement("a");
+	link.href = url;
+	link.download = fileName;
+	link.click();
+	URL.revokeObjectURL(url);
+}
+
+/**
  * Run what a UI control does when it talks to the device. A failure (a
  * write that didn't go out, no reply) is logged as "<action> failed: …"
  * instead of ending up as an unhandled rejection in the console.
@@ -920,6 +935,104 @@ async function trySend(log, action, fn) {
 		log(`${action} failed: ${error.message}`, LOG_CLASSES.WARNING);
 		return false;
 	}
+}
+
+  // ============================================================
+  // Stored Settings (js/stored-settings.js)
+  // ============================================================
+/**
+ * Stored Settings
+ * Controls whose value is kept in localStorage across page loads: on/off
+ * flags stored as "1" / "0" (older pages stored "true" / "false", which
+ * still read), and selects and sliders stored as their value.
+ */
+
+/**
+ * Read a stored on/off flag
+ * @param {string} key - STORAGE_KEYS value
+ * @param {boolean} [fallback] - When nothing (or something else) is stored
+ * @returns {boolean}
+ */
+function readStoredFlag(key, fallback = false) {
+	const value = localStorage.getItem(key);
+	if (value === "1" || value === "true") return true;
+	if (value === "0" || value === "false") return false;
+	return fallback;
+}
+
+/**
+ * Read a stored whole number, if it is in range
+ * @param {string} key - STORAGE_KEYS value
+ * @param {number} min
+ * @param {number} max
+ * @returns {number|null} null when nothing in range is stored
+ */
+function readStoredInt(key, min, max) {
+	const value = parseInt(localStorage.getItem(key), 10);
+	return value >= min && value <= max ? value : null;
+}
+
+/**
+ * Show a stored flag in a checkbox and store each change of it
+ * @param {HTMLInputElement|null} checkbox
+ * @param {string} key - STORAGE_KEYS value
+ * @param {Object} [options]
+ * @param {boolean} [options.fallback] - When nothing is stored
+ * @param {(checked: boolean) => void} [options.onChange] - Called after
+ *   each change is stored (not for the restored value)
+ */
+function bindStoredCheckbox(
+	checkbox,
+	key,
+	{ fallback = false, onChange } = {},
+) {
+	if (!checkbox) return;
+	checkbox.checked = readStoredFlag(key, fallback);
+	checkbox.addEventListener("change", () => {
+		localStorage.setItem(key, checkbox.checked ? "1" : "0");
+		onChange?.(checkbox.checked);
+	});
+}
+
+/**
+ * Show a stored value in a select (if one is stored) and store each change
+ * of it
+ * @param {HTMLSelectElement|null} select
+ * @param {string} key - STORAGE_KEYS value
+ * @param {(value: string) => void} [onChange] - Called after each change is
+ *   stored (not for the restored value)
+ */
+function bindStoredSelect(select, key, onChange) {
+	if (!select) return;
+	const saved = localStorage.getItem(key);
+	if (saved) select.value = saved;
+	select.addEventListener("change", () => {
+		localStorage.setItem(key, select.value);
+		onChange?.(select.value);
+	});
+}
+
+/**
+ * Show a value on a slider and its label, and store the value while the
+ * slider is dragged
+ * @param {HTMLInputElement|null} slider
+ * @param {Element|null} label - Shows the slider's value
+ * @param {string} key - STORAGE_KEYS value
+ * @param {number} value - To show first, e.g. from readStoredInt
+ * @returns {(value: number) => void} Shows another value without storing it
+ */
+function bindStoredSlider(slider, label, key, value) {
+	const show = (shown) => {
+		if (!slider) return;
+		slider.value = shown;
+		if (label) label.textContent = slider.value;
+	};
+	show(value);
+	slider?.addEventListener("input", () => {
+		if (label) label.textContent = slider.value;
+		localStorage.setItem(key, slider.value);
+	});
+	return show;
 }
 
   // ============================================================
@@ -2162,6 +2275,17 @@ class StateManager {
 	}
 
 	/**
+	 * The active device type's profile (DEVICE_PROFILES entry); the Skelly's
+	 * for an unknown type
+	 * @returns {Object}
+	 */
+	get profile() {
+		return (
+			DEVICE_PROFILES[this.deviceType] || DEVICE_PROFILES[DEVICE_TYPES.SKELLY]
+		);
+	}
+
+	/**
 	 * Set the active device type and notify observers
 	 * @param {string} type - DEVICE_TYPES value
 	 */
@@ -2640,6 +2764,26 @@ class BLEManager {
  */
 
 /**
+ * The error for a request that didn't reach the REST server
+ * @param {string} baseUrl
+ * @param {Error} fetchError - What fetch threw
+ * @returns {Error}
+ */
+function unreachableError(baseUrl, fetchError) {
+	// Browsers report an unreachable server (or a blocked HTTP request from
+	// an HTTPS page) as a TypeError "Failed to fetch"
+	if (
+		fetchError.name === "TypeError" ||
+		fetchError.message.includes("Failed to fetch")
+	) {
+		return new Error(
+			`Cannot connect to ${baseUrl}. Please check: 1) Server is running, 2) URL is correct, 3) Not a mixed content issue (HTTPS→HTTP blocked)`,
+		);
+	}
+	return new Error(`Network error: ${fetchError.message}`);
+}
+
+/**
  * REST Server Proxy for BLE Communication
  */
 class RestProxy {
@@ -2695,6 +2839,47 @@ class RestProxy {
 	}
 
 	/**
+	 * Send a request to the REST server and return its JSON reply
+	 * @param {string} path - Path and query, e.g. "/ble/connect"
+	 * @param {Object} [body] - Sent as a JSON POST; a GET without it
+	 * @param {string} [failure] - The error when the reply says
+	 *   success: false without saying why
+	 * @returns {Promise<Object>} The reply, with success: true
+	 * @throws {Error} When the server can't be reached, answers with an HTTP
+	 *   error (the message has the reply's text) or says success: false
+	 */
+	async request(path, body, failure = "Request failed") {
+		const options =
+			body === undefined
+				? undefined
+				: {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify(body),
+					};
+		let response;
+		try {
+			response = await fetch(`${this.baseUrl}${path}`, options);
+		} catch (fetchError) {
+			console.error("Fetch failed:", fetchError);
+			throw unreachableError(this.baseUrl, fetchError);
+		}
+
+		if (!response.ok) {
+			const errorText = await response.text().catch(() => "");
+			throw new Error(
+				`HTTP ${response.status}: ${response.statusText}${errorText ? ` - ${errorText}` : ""}`,
+			);
+		}
+
+		const data = await response.json();
+		if (!data.success) {
+			throw new Error(data.error || failure);
+		}
+		return data;
+	}
+
+	/**
 	 * Scan for BLE devices via REST proxy
 	 * @param {string} baseUrl - REST server base URL
 	 * @param {string} nameFilter - Optional device name filter
@@ -2711,38 +2896,12 @@ class RestProxy {
 			}
 			params.append("timeout", timeout.toString());
 
-			const scanUrl = `${this.baseUrl}/ble/scan_devices?${params.toString()}`;
 			this.log(`Scanning for devices via REST proxy...`, LOG_CLASSES.WARNING);
-
-			let response;
-			try {
-				response = await fetch(scanUrl);
-			} catch (fetchError) {
-				console.error("Fetch failed:", fetchError);
-				// Check for common network issues
-				if (
-					fetchError.message.includes("Failed to fetch") ||
-					fetchError.name === "TypeError"
-				) {
-					throw new Error(
-						`Cannot connect to ${this.baseUrl}. Please check: 1) Server is running, 2) URL is correct, 3) Not a mixed content issue (HTTPS→HTTP blocked)`,
-					);
-				}
-				throw new Error(`Network error: ${fetchError.message}`);
-			}
-
-			if (!response.ok) {
-				const errorText = await response.text();
-				console.error("Scan error response:", errorText);
-				throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-			}
-
-			const data = await response.json();
-
-			if (!data.success) {
-				throw new Error(data.error || "Scan failed");
-			}
-
+			const data = await this.request(
+				`/ble/scan_devices?${params.toString()}`,
+				undefined,
+				"Scan failed",
+			);
 			return data.devices || [];
 		} catch (error) {
 			console.error("Scan error:", error);
@@ -2777,44 +2936,11 @@ class RestProxy {
 				LOG_CLASSES.WARNING,
 			);
 
-			// Send connect request
-			const connectUrl = `${this.baseUrl}/ble/connect`;
-
-			let response;
-			try {
-				response = await fetch(connectUrl, {
-					method: "POST",
-					headers: {
-						"Content-Type": "application/json",
-					},
-					body: JSON.stringify(requestBody),
-				});
-			} catch (fetchError) {
-				console.error("Fetch failed:", fetchError);
-				if (
-					fetchError.message.includes("Failed to fetch") ||
-					fetchError.name === "TypeError"
-				) {
-					throw new Error(
-						`Cannot connect to ${this.baseUrl}. Please check: 1) Server is running, 2) URL is correct, 3) Not a mixed content issue (HTTPS→HTTP blocked)`,
-					);
-				}
-				throw new Error(`Network error: ${fetchError.message}`);
-			}
-
-			if (!response.ok) {
-				const errorText = await response.text();
-				console.error("Error response:", errorText);
-				throw new Error(
-					`HTTP ${response.status}: ${response.statusText} - ${errorText}`,
-				);
-			}
-
-			const data = await response.json();
-
-			if (!data.success) {
-				throw new Error(data.error || "Connection failed");
-			}
+			const data = await this.request(
+				"/ble/connect",
+				requestBody,
+				"Connection failed",
+			);
 
 			// Store session info
 			this.sessionId = data.session_id;
@@ -2864,20 +2990,12 @@ class RestProxy {
 			this.stopKeepalive();
 
 			if (this.sessionId) {
-				// Send disconnect request
-				const response = await fetch(`${this.baseUrl}/ble/disconnect`, {
-					method: "POST",
-					headers: {
-						"Content-Type": "application/json",
-					},
-					body: JSON.stringify({
-						session_id: this.sessionId,
-					}),
-				});
-
-				if (response.ok) {
-					this.log("Disconnected from REST proxy", LOG_CLASSES.WARNING);
-				}
+				await this.request(
+					"/ble/disconnect",
+					{ session_id: this.sessionId },
+					"Disconnect failed",
+				);
+				this.log("Disconnected from REST proxy", LOG_CLASSES.WARNING);
 			}
 		} catch (error) {
 			this.log(
@@ -2904,26 +3022,11 @@ class RestProxy {
 		this.log(`TX ${hex}`, LOG_CLASSES.TX);
 
 		try {
-			const response = await fetch(`${this.baseUrl}/ble/send_command`, {
-				method: "POST",
-				headers: {
-					"Content-Type": "application/json",
-				},
-				body: JSON.stringify({
-					session_id: this.sessionId,
-					command: hex,
-				}),
-			});
-
-			if (!response.ok) {
-				throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-			}
-
-			const data = await response.json();
-
-			if (!data.success) {
-				throw new Error(data.error || "Send command failed");
-			}
+			await this.request(
+				"/ble/send_command",
+				{ session_id: this.sessionId, command: hex },
+				"Send command failed",
+			);
 		} catch (error) {
 			this.log(`REST proxy send error: ${error.message}`, LOG_CLASSES.WARNING);
 			throw error;
@@ -5282,19 +5385,6 @@ class EditModalManager {
 		}
 	}
 
-	/** The active device profile */
-	get profile() {
-		return (
-			DEVICE_PROFILES[this.state.deviceType] ||
-			DEVICE_PROFILES[DEVICE_TYPES.SKELLY]
-		);
-	}
-
-	/** Light channel numbers of the active profile */
-	get channels() {
-		return this.profile.lights.map((light) => light.channel);
-	}
-
 	/**
 	 * Build the light controls, one group per light of the profile, and
 	 * bind them. Nothing is sent until Apply All.
@@ -5450,13 +5540,13 @@ class EditModalManager {
 
 			// Movement bitfield from the selected toggle icons
 			const actionBits = bitsFromParts(
-				this.profile,
+				this.state.profile,
 				selectedParts($("#edMove")),
 			);
 
 			// The profile's lights, in channel order from 0 (e.g. Lily has 1,
 			// Skelly has 2)
-			const profile = this.profile;
+			const profile = this.state.profile;
 			const lights = this.lights.readLights();
 
 			// On a failure the dialog stays open with its log, to try again
@@ -5519,12 +5609,12 @@ class EditModalManager {
 		if ($("#edName")) $("#edName").value = file.name || "";
 
 		// Lights from the file list, or the defaults
-		for (const ch of this.channels) {
+		for (const ch of this.lights.channels) {
 			this.lights.showLight(ch, file.lights?.[ch] ?? defaultLight(ch));
 		}
 
 		// Movement from the action bitfield
-		showMovement($("#edMove"), this.profile, file.action || 0);
+		showMovement($("#edMove"), this.state.profile, file.action || 0);
 
 		// Update eye grid selection
 		selectEye(this.eyeGrid, this.currentFile.eyeIcon);
@@ -5750,16 +5840,8 @@ class TransferModalManager {
 			$("#panelElevenLabs")?.classList.toggle("hidden", value !== "elevenlabs");
 		};
 
-		// Restore persisted selection
-		const saved = localStorage.getItem(STORAGE_KEYS.FILE_SOURCE);
-		if (saved) select.value = saved;
-
+		bindStoredSelect(select, STORAGE_KEYS.FILE_SOURCE, showSource);
 		showSource(select.value);
-
-		select.addEventListener("change", (e) => {
-			localStorage.setItem(STORAGE_KEYS.FILE_SOURCE, e.target.value);
-			showSource(e.target.value);
-		});
 	}
 
 	/**
@@ -5778,10 +5860,7 @@ class TransferModalManager {
 		// Restore persisted values
 		const savedKey =
 			localStorage.getItem(STORAGE_KEYS.ELEVENLABS_API_KEY) || "";
-		const savedModel =
-			localStorage.getItem(STORAGE_KEYS.ELEVENLABS_MODEL) || "";
 		if (savedKey) apiKeyInput.value = savedKey;
-		if (savedModel && modelSelect) modelSelect.value = savedModel;
 
 		// Invalidate TTS cache whenever any synthesis input changes
 		const invalidateCache = () => {
@@ -5789,10 +5868,11 @@ class TransferModalManager {
 		};
 
 		// Persist model selection + invalidate cache
-		modelSelect?.addEventListener("change", (e) => {
-			localStorage.setItem(STORAGE_KEYS.ELEVENLABS_MODEL, e.target.value);
-			invalidateCache();
-		});
+		bindStoredSelect(
+			modelSelect,
+			STORAGE_KEYS.ELEVENLABS_MODEL,
+			invalidateCache,
+		);
 
 		// Clear key
 		btnClear?.addEventListener("click", () => {
@@ -5862,20 +5942,10 @@ class TransferModalManager {
 			return;
 		}
 
-		const apiKey = $("#elApiKey")?.value?.trim();
-		const voiceId = $("#elVoice")?.value;
-		const modelId = $("#elModel")?.value;
-		const text = $("#elText")?.value?.trim();
+		const inputs = this.readElevenLabsInputs();
+		if (!inputs) return;
 
-		if (!apiKey || !voiceId || !text) {
-			this.log(
-				"Fill in API key, voice, and text to preview.",
-				LOG_CLASSES.WARNING,
-			);
-			return;
-		}
-
-		const rawMp3 = await this.getElTTSBytes(apiKey, voiceId, modelId, text);
+		const rawMp3 = await this.getElTTSBytes(inputs);
 		if (!rawMp3) return;
 
 		const blob = new Blob([rawMp3], { type: "audio/mpeg" });
@@ -5909,37 +5979,47 @@ class TransferModalManager {
 	 * Synthesizes (or reuses cache) and triggers a browser download.
 	 */
 	async handleTTSSave() {
-		const apiKey = $("#elApiKey")?.value?.trim();
-		const voiceId = $("#elVoice")?.value;
-		const modelId = $("#elModel")?.value;
-		const text = $("#elText")?.value?.trim();
+		const inputs = this.readElevenLabsInputs();
+		if (!inputs) return;
 
-		if (!apiKey || !voiceId || !text) {
-			this.log(
-				"Fill in API key, voice, and text to save.",
-				LOG_CLASSES.WARNING,
-			);
-			return;
-		}
-
-		const rawMp3 = await this.getElTTSBytes(apiKey, voiceId, modelId, text);
+		const rawMp3 = await this.getElTTSBytes(inputs);
 		if (!rawMp3) return;
 
-		const suggestedName = ttsFileName(text);
-
-		const blob = new Blob([rawMp3], { type: "audio/mpeg" });
-		const url = URL.createObjectURL(blob);
-		const a = document.createElement("a");
-		a.href = url;
-		a.download = suggestedName;
-		a.click();
-		URL.revokeObjectURL(url);
+		downloadBlob(
+			ttsFileName(inputs.text),
+			new Blob([rawMp3], { type: "audio/mpeg" }),
+		);
 	}
 
 	/**
-	 * @returns {Promise<Uint8Array|null>}
+	 * The ElevenLabs inputs of the dialog. Logs what is missing instead, if
+	 * the API key, the voice or the text is.
+	 * @returns {{apiKey: string, voiceId: string, modelId: string, text: string}|null}
 	 */
-	async getElTTSBytes(apiKey, voiceId, modelId, text) {
+	readElevenLabsInputs() {
+		const inputs = {
+			apiKey: $("#elApiKey")?.value?.trim() ?? "",
+			voiceId: $("#elVoice")?.value ?? "",
+			modelId: $("#elModel")?.value ?? "",
+			text: $("#elText")?.value?.trim() ?? "",
+		};
+		const missing = (message) => {
+			this.log(message, LOG_CLASSES.WARNING);
+			return null;
+		};
+		if (!inputs.apiKey) return missing("Enter your ElevenLabs API key.");
+		if (!inputs.voiceId) return missing("Select a voice.");
+		if (!inputs.text) return missing("Enter the text to synthesize.");
+		return inputs;
+	}
+
+	/**
+	 * Speech for the ElevenLabs inputs: the bytes made last time if the
+	 * inputs are the same, else new ones from ElevenLabs
+	 * @param {{apiKey: string, voiceId: string, modelId: string, text: string}} inputs
+	 * @returns {Promise<Uint8Array|null>} null after logging a failure
+	 */
+	async getElTTSBytes({ apiKey, voiceId, modelId, text }) {
 		const cacheKey = `${apiKey}||${voiceId}||${modelId}||${text}`;
 		if (this.elCache.key === cacheKey && this.elCache.bytes) {
 			this.log("Using cached ElevenLabs audio.");
@@ -6029,37 +6109,12 @@ class TransferModalManager {
 		const convertOpts = $("#convertOpts");
 		const mp3Kbps = $("#mp3Kbps");
 
-		// Load saved bitrate preferences from localStorage
-		const savedBitrateOverride =
-			localStorage.getItem(STORAGE_KEYS.BITRATE_OVERRIDE) === "true";
-		const savedBitrate = localStorage.getItem(STORAGE_KEYS.BITRATE);
-
-		// Restore checkbox state and visibility
-		if (chkBitrateOverride) {
-			chkBitrateOverride.checked = savedBitrateOverride;
-			if (savedBitrateOverride) {
-				convertOpts?.classList.remove("hidden");
-			}
-		}
-
-		// Restore bitrate selection
-		if (mp3Kbps && savedBitrate) {
-			mp3Kbps.value = savedBitrate;
-		}
-
-		// Toggle bitrate options and save preference
-		chkBitrateOverride?.addEventListener("change", (e) => {
-			convertOpts?.classList.toggle("hidden", !e.target.checked);
-			localStorage.setItem(
-				STORAGE_KEYS.BITRATE_OVERRIDE,
-				e.target.checked.toString(),
-			);
+		const showOptions = (on) => convertOpts?.classList.toggle("hidden", !on);
+		bindStoredCheckbox(chkBitrateOverride, STORAGE_KEYS.BITRATE_OVERRIDE, {
+			onChange: showOptions,
 		});
-
-		// Save bitrate selection when changed
-		mp3Kbps?.addEventListener("change", (e) => {
-			localStorage.setItem(STORAGE_KEYS.BITRATE, e.target.value);
-		});
+		showOptions(chkBitrateOverride?.checked);
+		bindStoredSelect(mp3Kbps, STORAGE_KEYS.BITRATE);
 	}
 
 	/**
@@ -6071,23 +6126,14 @@ class TransferModalManager {
 		const chunkSizeSlider = $("#chunkSizeSlider");
 		const chunkSizeValue = $("#chunkSizeValue");
 
-		// Load saved preferences from localStorage
-		const savedOverride =
-			localStorage.getItem(STORAGE_KEYS.CHUNK_OVERRIDE) === "true";
 		// The size the user last set, if it is in range; read when needed, since
 		// the slider saves it
-		const savedChunkSize = () => {
-			const size = parseInt(localStorage.getItem(STORAGE_KEYS.CHUNK_SIZE), 10);
-			return size >= TRANSFER_CONFIG.MIN_CHUNK_SIZE &&
-				size <= TRANSFER_CONFIG.MAX_CHUNK_SIZE
-				? size
-				: null;
-		};
-		const showChunkSize = (size) => {
-			if (!chunkSizeSlider || !chunkSizeValue) return;
-			chunkSizeSlider.value = size;
-			chunkSizeValue.textContent = size;
-		};
+		const savedChunkSize = () =>
+			readStoredInt(
+				STORAGE_KEYS.CHUNK_SIZE,
+				TRANSFER_CONFIG.MIN_CHUNK_SIZE,
+				TRANSFER_CONFIG.MAX_CHUNK_SIZE,
+			);
 
 		// The saved size, else what the MTU allows (the default before a
 		// connect)
@@ -6095,40 +6141,26 @@ class TransferModalManager {
 			chunkSizeSlider.min = TRANSFER_CONFIG.MIN_CHUNK_SIZE;
 			chunkSizeSlider.max = TRANSFER_CONFIG.MAX_CHUNK_SIZE;
 		}
-		showChunkSize(savedChunkSize() ?? this.fileManager.autoChunkSize());
+		const showChunkSize = bindStoredSlider(
+			chunkSizeSlider,
+			chunkSizeValue,
+			STORAGE_KEYS.CHUNK_SIZE,
+			savedChunkSize() ?? this.fileManager.autoChunkSize(),
+		);
 
-		// Restore checkbox state and visibility
-		if (chkChunkOverride) {
-			chkChunkOverride.checked = savedOverride;
-			if (savedOverride) {
-				chunkOverrideOpts?.classList.remove("hidden");
-			}
-		}
-
-		// Toggle chunk override options
-		chkChunkOverride?.addEventListener("change", (e) => {
-			chunkOverrideOpts?.classList.toggle("hidden", !e.target.checked);
-
-			// Save preference
-			localStorage.setItem(
-				STORAGE_KEYS.CHUNK_OVERRIDE,
-				e.target.checked.toString(),
-			);
-
-			// Turning the override on without a saved size starts from what
-			// the MTU allows now
-			if (e.target.checked && savedChunkSize() === null) {
-				showChunkSize(this.fileManager.autoChunkSize());
-			}
+		const showOptions = (on) =>
+			chunkOverrideOpts?.classList.toggle("hidden", !on);
+		bindStoredCheckbox(chkChunkOverride, STORAGE_KEYS.CHUNK_OVERRIDE, {
+			onChange: (on) => {
+				showOptions(on);
+				// Turning the override on without a saved size starts from what
+				// the MTU allows now
+				if (on && savedChunkSize() === null) {
+					showChunkSize(this.fileManager.autoChunkSize());
+				}
+			},
 		});
-
-		// Update chunk size display when slider changes and save to localStorage
-		chunkSizeSlider?.addEventListener("input", (e) => {
-			if (chunkSizeValue) {
-				chunkSizeValue.textContent = e.target.value;
-			}
-			localStorage.setItem(STORAGE_KEYS.CHUNK_SIZE, e.target.value);
-		});
+		showOptions(chkChunkOverride?.checked);
 	}
 
 	/**
@@ -6151,43 +6183,23 @@ class TransferModalManager {
 		const chunkDelaySlider = $("#chunkDelaySlider");
 		const chunkDelayValue = $("#chunkDelayValue");
 
-		// Load saved preferences from localStorage
-		const savedOverride =
-			localStorage.getItem(STORAGE_KEYS.CHUNK_DELAY_OVERRIDE) === "true";
-		const savedDelay = parseInt(
-			localStorage.getItem(STORAGE_KEYS.CHUNK_DELAY),
-			10,
+		bindStoredSlider(
+			chunkDelaySlider,
+			chunkDelayValue,
+			STORAGE_KEYS.CHUNK_DELAY,
+			readStoredInt(
+				STORAGE_KEYS.CHUNK_DELAY,
+				TRANSFER_CONFIG.MIN_CHUNK_DELAY_MS,
+				TRANSFER_CONFIG.MAX_CHUNK_DELAY_MS,
+			) ?? TRANSFER_CONFIG.CHUNK_DELAY_MS,
 		);
 
-		if (chunkDelaySlider && chunkDelayValue) {
-			const initialDelay =
-				savedDelay >= TRANSFER_CONFIG.MIN_CHUNK_DELAY_MS &&
-				savedDelay <= TRANSFER_CONFIG.MAX_CHUNK_DELAY_MS
-					? savedDelay
-					: TRANSFER_CONFIG.CHUNK_DELAY_MS;
-			chunkDelaySlider.value = initialDelay;
-			chunkDelayValue.textContent = initialDelay;
-		}
-
-		if (chkDelayOverride) {
-			chkDelayOverride.checked = savedOverride;
-			delayOverrideOpts?.classList.toggle("hidden", !savedOverride);
-		}
-
-		chkDelayOverride?.addEventListener("change", (e) => {
-			delayOverrideOpts?.classList.toggle("hidden", !e.target.checked);
-			localStorage.setItem(
-				STORAGE_KEYS.CHUNK_DELAY_OVERRIDE,
-				e.target.checked.toString(),
-			);
+		const showOptions = (on) =>
+			delayOverrideOpts?.classList.toggle("hidden", !on);
+		bindStoredCheckbox(chkDelayOverride, STORAGE_KEYS.CHUNK_DELAY_OVERRIDE, {
+			onChange: showOptions,
 		});
-
-		chunkDelaySlider?.addEventListener("input", (e) => {
-			if (chunkDelayValue) {
-				chunkDelayValue.textContent = e.target.value;
-			}
-			localStorage.setItem(STORAGE_KEYS.CHUNK_DELAY, e.target.value);
-		});
+		showOptions(chkDelayOverride?.checked);
 	}
 
 	/**
@@ -6309,28 +6321,13 @@ class TransferModalManager {
 
 		if (source === "elevenlabs") {
 			// --- ElevenLabs TTS path ---
-			const apiKey = $("#elApiKey")?.value?.trim();
-			const voiceId = $("#elVoice")?.value;
-			const modelId = $("#elModel")?.value;
-			const text = $("#elText")?.value?.trim();
+			const inputs = this.readElevenLabsInputs();
+			if (!inputs) return false;
 
-			if (!apiKey) {
-				this.log("Enter your ElevenLabs API key.", LOG_CLASSES.WARNING);
-				return false;
-			}
-			if (!voiceId) {
-				this.log("Select a voice.", LOG_CLASSES.WARNING);
-				return false;
-			}
-			if (!text) {
-				this.log("Enter the text to synthesize.", LOG_CLASSES.WARNING);
-				return false;
-			}
-
-			const rawMp3 = await this.getElTTSBytes(apiKey, voiceId, modelId, text);
+			const rawMp3 = await this.getElTTSBytes(inputs);
 			if (!rawMp3) return false;
 
-			const rawName = ttsFileName(text);
+			const rawName = ttsFileName(inputs.text);
 
 			if ($("#chkConvert")?.checked) {
 				const kbps = this.mp3Kbps();
@@ -7029,14 +7026,6 @@ class LiveControls {
 		}
 	}
 
-	/** The active device profile */
-	get profile() {
-		return (
-			DEVICE_PROFILES[this.state.deviceType] ||
-			DEVICE_PROFILES[DEVICE_TYPES.SKELLY]
-		);
-	}
-
 	/**
 	 * Build the live light controls, one group per light of the profile,
 	 * showing what the device last reported, if anything
@@ -7108,7 +7097,7 @@ class LiveControls {
 				if (!canSend()) return;
 				await trySend(this.log, `Set ${label} mode`, async () => {
 					await sendSetLightMode(this.connection, 0, "", channel, mode);
-					const modeLabel = this.profile.lightModes[mode - 1];
+					const modeLabel = this.state.profile.lightModes[mode - 1];
 					this.log(`Set ${label} mode to ${mode} (${modeLabel ?? "?"})`);
 				});
 			},
@@ -7215,7 +7204,7 @@ class LiveControls {
 		bindMovementGrid($("#liveMove"), (parts) =>
 			trySend(this.log, "Set movement", async () => {
 				if (!this.connection.isConnected()) return;
-				const bits = bitsFromParts(this.profile, parts);
+				const bits = bitsFromParts(this.state.profile, parts);
 				await sendSetMovementAction(this.connection, 0, "", bits);
 				this.log(
 					parts.length > 0
@@ -7241,7 +7230,8 @@ class LiveControls {
 		// Movement icons from the action bitfield
 		if (live.action != null) {
 			const bits = parseInt(live.action, 10);
-			if (!Number.isNaN(bits)) showMovement($("#liveMove"), this.profile, bits);
+			if (!Number.isNaN(bits))
+				showMovement($("#liveMove"), this.state.profile, bits);
 		}
 
 		// Eye icon selection
@@ -7770,14 +7760,6 @@ class FileTable {
 		if (btn) btn.textContent = stopButtonLabel(seconds);
 	}
 
-	/** The active device profile */
-	get profile() {
-		return (
-			DEVICE_PROFILES[this.state.deviceType] ||
-			DEVICE_PROFILES[DEVICE_TYPES.SKELLY]
-		);
-	}
-
 	/**
 	 * Render the files table from state (filter, play order, play state)
 	 */
@@ -7845,7 +7827,7 @@ class FileTable {
 			);
 
 			// One color dot (or the cycle icon) per light, as in the header
-			const lightCellsHtml = displayedLights(this.profile)
+			const lightCellsHtml = displayedLights(this.state.profile)
 				.map(({ channel }) => {
 					const light = file.lights?.[channel];
 					return `<td>${light ? lightSwatchHtml(light) : ""}</td>`;
@@ -7853,7 +7835,7 @@ class FileTable {
 				.join("");
 
 			// Movement icons from the action bitfield
-			const profile = this.profile;
+			const profile = this.state.profile;
 			const movementIcons = partsFromBits(profile, file.action || 0)
 				.map((part) => {
 					const { label } = profile.movements.find((m) => m.part === part);
@@ -7924,13 +7906,6 @@ class FileTable {
 				lastRefreshEl.textContent = "";
 			}
 		}
-
-		// Apply detail column visibility based on advanced settings
-		const advFileDetails = $("#advFileDetails");
-		const showDetails = advFileDetails?.checked;
-		document.querySelectorAll(".detail-column").forEach((col) => {
-			col.style.display = showDetails ? "" : "none";
-		});
 	}
 }
 
@@ -8778,15 +8753,14 @@ class SkellyApp {
 	 */
 	initializeAdvancedMenu() {
 		const advMenu = $("#advMenu");
-		const advRaw = $("#advRaw");
-		const advFEDC = $("#advFEDC");
-		const advFileDetails = $("#advFileDetails");
-
-		// Load saved state
-		advRaw.checked = localStorage.getItem(STORAGE_KEYS.ADV_RAW) === "1";
-		advFEDC.checked = localStorage.getItem(STORAGE_KEYS.ADV_FEDC) === "1";
-		advFileDetails.checked =
-			localStorage.getItem(STORAGE_KEYS.SHOW_FILE_DETAILS) === "1";
+		const applyVisibility = () => this.applyAdvancedVisibility();
+		for (const [selector, key] of [
+			["#advRaw", STORAGE_KEYS.ADV_RAW],
+			["#advFEDC", STORAGE_KEYS.ADV_FEDC],
+			["#advFileDetails", STORAGE_KEYS.SHOW_FILE_DETAILS],
+		]) {
+			bindStoredCheckbox($(selector), key, { onChange: applyVisibility });
+		}
 
 		// Toggle menu
 		$("#btnAdvanced")?.addEventListener("click", (e) => {
@@ -8801,22 +8775,6 @@ class SkellyApp {
 			}
 		});
 
-		// Save state on change
-		[advRaw, advFEDC, advFileDetails].forEach((el) => {
-			el?.addEventListener("change", () => {
-				localStorage.setItem(STORAGE_KEYS.ADV_RAW, advRaw.checked ? "1" : "0");
-				localStorage.setItem(
-					STORAGE_KEYS.ADV_FEDC,
-					advFEDC.checked ? "1" : "0",
-				);
-				localStorage.setItem(
-					STORAGE_KEYS.SHOW_FILE_DETAILS,
-					advFileDetails.checked ? "1" : "0",
-				);
-				this.applyAdvancedVisibility();
-			});
-		});
-
 		this.applyAdvancedVisibility();
 	}
 
@@ -8824,16 +8782,11 @@ class SkellyApp {
 	 * Apply advanced feature visibility
 	 */
 	applyAdvancedVisibility() {
-		const advRaw = $("#advRaw");
-		const advFileDetails = $("#advFileDetails");
-
-		$("#advRawBlock")?.classList.toggle("hidden", !advRaw?.checked);
-
-		// Toggle detail columns visibility
-		const showDetails = advFileDetails?.checked;
-		document.querySelectorAll(".detail-column").forEach((col) => {
-			col.style.display = showDetails ? "" : "none";
-		});
+		$("#advRawBlock")?.classList.toggle("hidden", !$("#advRaw")?.checked);
+		$("#filesTable")?.classList.toggle(
+			"hide-details",
+			!$("#advFileDetails")?.checked,
+		);
 	}
 
 	/**
@@ -8841,20 +8794,20 @@ class SkellyApp {
 	 */
 	initializeLogFilter() {
 		const logFilterMenu = $("#logFilterMenu");
-		const logFilterNormal = $("#logFilterNormal");
-		const logFilterWarning = $("#logFilterWarning");
-		const logFilterTx = $("#logFilterTx");
-		const logFilterRx = $("#logFilterRx");
 
-		// Load saved state (default to all checked)
-		logFilterNormal.checked =
-			localStorage.getItem(STORAGE_KEYS.LOG_FILTER_NORMAL) !== "0";
-		logFilterWarning.checked =
-			localStorage.getItem(STORAGE_KEYS.LOG_FILTER_WARNING) !== "0";
-		logFilterTx.checked =
-			localStorage.getItem(STORAGE_KEYS.LOG_FILTER_TX) !== "0";
-		logFilterRx.checked =
-			localStorage.getItem(STORAGE_KEYS.LOG_FILTER_RX) !== "0";
+		// Every kind of line shows until it is unchecked
+		const applyFilter = () => this.applyLogFilter();
+		for (const [selector, key] of [
+			["#logFilterNormal", STORAGE_KEYS.LOG_FILTER_NORMAL],
+			["#logFilterWarning", STORAGE_KEYS.LOG_FILTER_WARNING],
+			["#logFilterTx", STORAGE_KEYS.LOG_FILTER_TX],
+			["#logFilterRx", STORAGE_KEYS.LOG_FILTER_RX],
+		]) {
+			bindStoredCheckbox($(selector), key, {
+				fallback: true,
+				onChange: applyFilter,
+			});
+		}
 
 		// Toggle menu
 		$("#btnLogFilter")?.addEventListener("click", (e) => {
@@ -8868,31 +8821,6 @@ class SkellyApp {
 				logFilterMenu?.classList.add("hidden");
 			}
 		});
-
-		// Save state and apply filter on change
-		[logFilterNormal, logFilterWarning, logFilterTx, logFilterRx].forEach(
-			(el) => {
-				el?.addEventListener("change", () => {
-					localStorage.setItem(
-						STORAGE_KEYS.LOG_FILTER_NORMAL,
-						logFilterNormal.checked ? "1" : "0",
-					);
-					localStorage.setItem(
-						STORAGE_KEYS.LOG_FILTER_WARNING,
-						logFilterWarning.checked ? "1" : "0",
-					);
-					localStorage.setItem(
-						STORAGE_KEYS.LOG_FILTER_TX,
-						logFilterTx.checked ? "1" : "0",
-					);
-					localStorage.setItem(
-						STORAGE_KEYS.LOG_FILTER_RX,
-						logFilterRx.checked ? "1" : "0",
-					);
-					this.applyLogFilter();
-				});
-			},
-		);
 
 		this.applyLogFilter();
 	}
@@ -8943,14 +8871,7 @@ class SkellyApp {
 		const timeStr = now.toTimeString().slice(0, 8).replace(/:/g, "-"); // HH-MM-SS
 		const filename = `UltraSkelly-${dateStr}-${timeStr}.log`;
 
-		// Create blob and download
-		const blob = new Blob([logContent], { type: "text/plain" });
-		const url = URL.createObjectURL(blob);
-		const a = document.createElement("a");
-		a.href = url;
-		a.download = filename;
-		a.click();
-		URL.revokeObjectURL(url);
+		downloadBlob(filename, new Blob([logContent], { type: "text/plain" }));
 
 		this.logger.log(`Log saved to ${filename}`, LOG_CLASSES.INFO);
 	}

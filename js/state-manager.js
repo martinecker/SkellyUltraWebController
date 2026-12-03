@@ -3,7 +3,7 @@
  * Centralized application state with observer pattern for reactive updates
  */
 
-import { DEVICE_TYPES } from "./constants.js";
+import { DEVICE_PROFILES, DEVICE_TYPES } from "./constants.js";
 
 /** What is known about the device before it reports anything */
 function unknownDevice() {
@@ -134,6 +134,17 @@ export class StateManager {
 				}
 			});
 		}
+	}
+
+	/**
+	 * The active device type's profile (DEVICE_PROFILES entry); the Skelly's
+	 * for an unknown type
+	 * @returns {Object}
+	 */
+	get profile() {
+		return (
+			DEVICE_PROFILES[this.deviceType] || DEVICE_PROFILES[DEVICE_TYPES.SKELLY]
+		);
 	}
 
 	/**

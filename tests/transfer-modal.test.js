@@ -179,3 +179,44 @@ test("only the latest voice list fills the voice picker", async () => {
 	assert.deepEqual(voices, ["v2"]);
 	assert.equal($("#elVoice").value, "v2");
 });
+
+test("ElevenLabs speech needs a key, a voice and text", async () => {
+	const { modal, logs } = setup();
+	const asked = [];
+	modal.elevenLabs.synthesize = async (...args) => {
+		asked.push(args);
+		return Uint8Array.of(7);
+	};
+	$("#sourceSelect").value = "elevenlabs";
+
+	assert.equal(await modal.handleFileSend(), false);
+	assert.equal(logs.at(-1), "Enter your ElevenLabs API key.");
+	$("#elApiKey").value = " key ";
+	assert.equal(await modal.handleFileSend(), false);
+	assert.equal(logs.at(-1), "Select a voice.");
+	$("#elVoice").value = "v1";
+	$("#elText").value = "   ";
+	await modal.handleTTSPreview();
+	assert.equal(logs.at(-1), "Enter the text to synthesize.");
+	assert.deepEqual(asked, []);
+
+	$("#elModel").value = "m1";
+	$("#elText").value = " Hello there ";
+	assert.equal(await modal.handleFileSend(), true);
+	assert.deepEqual(asked, [["key", "v1", "m1", "Hello there"]]);
+});
+
+test("stored override flags turn the overrides on, old true / false too", () => {
+	localStorage.setItem(STORAGE_KEYS.BITRATE_OVERRIDE, "true");
+	localStorage.setItem(STORAGE_KEYS.CHUNK_OVERRIDE, "1");
+	localStorage.setItem(STORAGE_KEYS.CHUNK_DELAY_OVERRIDE, "false");
+	localStorage.setItem(STORAGE_KEYS.CHUNK_DELAY, "5000"); // Out of range
+	setup();
+	assert.equal($("#chkBitrateOverride").checked, true);
+	assert.equal($("#convertOpts").classList.contains("hidden"), false);
+	assert.equal($("#chkChunkOverride").checked, true);
+	assert.equal($("#chunkOverrideOpts").classList.contains("hidden"), false);
+	assert.equal($("#chkChunkDelayOverride").checked, false);
+	assert.equal($("#chunkDelayOverrideOpts").classList.contains("hidden"), true);
+	assert.equal($("#chunkDelaySlider").value, 100);
+});

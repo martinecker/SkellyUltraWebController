@@ -5,8 +5,6 @@
 
 import {
 	COMMANDS,
-	DEVICE_PROFILES,
-	DEVICE_TYPES,
 	displayedLights,
 	eyeIconLabel,
 	getEyeIconPath,
@@ -507,14 +505,6 @@ export class FileTable {
 		if (btn) btn.textContent = stopButtonLabel(seconds);
 	}
 
-	/** The active device profile */
-	get profile() {
-		return (
-			DEVICE_PROFILES[this.state.deviceType] ||
-			DEVICE_PROFILES[DEVICE_TYPES.SKELLY]
-		);
-	}
-
 	/**
 	 * Render the files table from state (filter, play order, play state)
 	 */
@@ -582,7 +572,7 @@ export class FileTable {
 			);
 
 			// One color dot (or the cycle icon) per light, as in the header
-			const lightCellsHtml = displayedLights(this.profile)
+			const lightCellsHtml = displayedLights(this.state.profile)
 				.map(({ channel }) => {
 					const light = file.lights?.[channel];
 					return `<td>${light ? lightSwatchHtml(light) : ""}</td>`;
@@ -590,7 +580,7 @@ export class FileTable {
 				.join("");
 
 			// Movement icons from the action bitfield
-			const profile = this.profile;
+			const profile = this.state.profile;
 			const movementIcons = partsFromBits(profile, file.action || 0)
 				.map((part) => {
 					const { label } = profile.movements.find((m) => m.part === part);
@@ -661,12 +651,5 @@ export class FileTable {
 				lastRefreshEl.textContent = "";
 			}
 		}
-
-		// Apply detail column visibility based on advanced settings
-		const advFileDetails = $("#advFileDetails");
-		const showDetails = advFileDetails?.checked;
-		document.querySelectorAll(".detail-column").forEach((col) => {
-			col.style.display = showDetails ? "" : "none";
-		});
 	}
 }

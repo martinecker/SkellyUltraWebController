@@ -18,6 +18,7 @@ import {
 	knownDeviceType,
 	movementIconPath,
 } from "../js/constants.js";
+import { StateManager } from "../js/state-manager.js";
 
 test("each profile's own BLE names are detected as that type", () => {
 	for (const [type, profile] of Object.entries(DEVICE_PROFILES)) {
@@ -112,4 +113,13 @@ test("eye icons have names; a profile has eye images iff it lists icons", () => 
 	for (const profile of Object.values(DEVICE_PROFILES)) {
 		assert.equal(profile.eyeIcons.length > 0, profile.hasEyeImage);
 	}
+});
+
+test("the state's profile follows the device type, the Skelly's if unknown", () => {
+	const state = new StateManager();
+	assert.equal(state.profile, DEVICE_PROFILES[DEVICE_TYPES.SKELLY]);
+	state.setDeviceType(DEVICE_TYPES.LILY);
+	assert.equal(state.profile, DEVICE_PROFILES[DEVICE_TYPES.LILY]);
+	state.deviceType = "unknown";
+	assert.equal(state.profile, DEVICE_PROFILES[DEVICE_TYPES.SKELLY]);
 });

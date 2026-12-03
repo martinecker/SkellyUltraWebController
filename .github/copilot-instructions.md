@@ -29,12 +29,12 @@ This is a **vanilla JS, no-framework** web app. npm is only used for dev tools a
 ### Module dependency order (as bundled)
 
 ```
-js/constants.js → js/protocol.js → js/dom.js → js/modal-stack.js
-→ js/device-settings.js → js/movement.js → js/eye-grid.js
-→ js/light-controls.js → js/state-manager.js → js/ble-manager.js
-→ js/rest-proxy.js → js/connection-manager.js → js/upload.js
-→ js/file-manager.js → js/audio-converter.js → js/protocol-parser.js
-→ js/edit-modal.js → js/transfer-modal.js
+js/constants.js → js/protocol.js → js/dom.js → js/stored-settings.js
+→ js/modal-stack.js → js/device-settings.js → js/movement.js
+→ js/eye-grid.js → js/light-controls.js → js/state-manager.js
+→ js/ble-manager.js → js/rest-proxy.js → js/connection-manager.js
+→ js/upload.js → js/file-manager.js → js/audio-converter.js
+→ js/protocol-parser.js → js/edit-modal.js → js/transfer-modal.js
 → js/elevenlabs.js → js/connect-dialog.js → js/live-controls.js
 → js/file-table.js → js/device-panel.js → app-modular.js
 ```
@@ -115,7 +115,9 @@ All magic values (UUIDs, timeouts, chunk sizes, command tags, localStorage keys)
 
 ### UI Helpers
 
-- `$(selector)` (`document.querySelector`) is exported from `js/dom.js`; import it, don't redefine it.
+- `$(selector)` (`document.querySelector`) is exported from `js/dom.js`; import it, don't redefine it. `downloadBlob(name, blob)` there saves data as a file.
+- Checkboxes, selects and sliders kept across page loads use `bindStoredCheckbox` / `bindStoredSelect` / `bindStoredSlider` from `js/stored-settings.js` (flags stored as "1" / "0").
+- The active device profile is `state.profile` (`StateManager`).
 - Show and hide dialogs with `showModal(el, onEscape)` / `hideModal(el)` from `js/modal-stack.js`. One Escape listener calls `onEscape` of the top open dialog only; pass no `onEscape` for a dialog that must be answered.
 
 ### Image Assets

@@ -3,12 +3,7 @@
  * Handles the per-file edit modal functionality
  */
 
-import {
-	APPLY_ALL_COMMAND_DELAY_MS,
-	DEVICE_PROFILES,
-	DEVICE_TYPES,
-	LOG_CLASSES,
-} from "./constants.js";
+import { APPLY_ALL_COMMAND_DELAY_MS, LOG_CLASSES } from "./constants.js";
 import {
 	applyFileSettings,
 	currentLightScene,
@@ -112,19 +107,6 @@ export class EditModalManager {
 			// Auto-scroll to bottom
 			this.logElement.scrollTop = this.logElement.scrollHeight;
 		}
-	}
-
-	/** The active device profile */
-	get profile() {
-		return (
-			DEVICE_PROFILES[this.state.deviceType] ||
-			DEVICE_PROFILES[DEVICE_TYPES.SKELLY]
-		);
-	}
-
-	/** Light channel numbers of the active profile */
-	get channels() {
-		return this.profile.lights.map((light) => light.channel);
 	}
 
 	/**
@@ -282,13 +264,13 @@ export class EditModalManager {
 
 			// Movement bitfield from the selected toggle icons
 			const actionBits = bitsFromParts(
-				this.profile,
+				this.state.profile,
 				selectedParts($("#edMove")),
 			);
 
 			// The profile's lights, in channel order from 0 (e.g. Lily has 1,
 			// Skelly has 2)
-			const profile = this.profile;
+			const profile = this.state.profile;
 			const lights = this.lights.readLights();
 
 			// On a failure the dialog stays open with its log, to try again
@@ -351,12 +333,12 @@ export class EditModalManager {
 		if ($("#edName")) $("#edName").value = file.name || "";
 
 		// Lights from the file list, or the defaults
-		for (const ch of this.channels) {
+		for (const ch of this.lights.channels) {
 			this.lights.showLight(ch, file.lights?.[ch] ?? defaultLight(ch));
 		}
 
 		// Movement from the action bitfield
-		showMovement($("#edMove"), this.profile, file.action || 0);
+		showMovement($("#edMove"), this.state.profile, file.action || 0);
 
 		// Update eye grid selection
 		selectEye(this.eyeGrid, this.currentFile.eyeIcon);

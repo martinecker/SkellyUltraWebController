@@ -15,7 +15,7 @@ import {
 	STORAGE_KEYS,
 } from "./js/constants.js";
 import { DevicePanel } from "./js/device-panel.js";
-import { $ } from "./js/dom.js";
+import { $, downloadBlob } from "./js/dom.js";
 import { EditModalManager } from "./js/edit-modal.js";
 import { FileManager } from "./js/file-manager.js";
 import { FileTable } from "./js/file-table.js";
@@ -23,6 +23,7 @@ import { LiveControls } from "./js/live-controls.js";
 import { hideModal, showModal } from "./js/modal-stack.js";
 import { ProtocolParser } from "./js/protocol-parser.js";
 import { StateManager } from "./js/state-manager.js";
+import { bindStoredCheckbox } from "./js/stored-settings.js";
 import { TransferModalManager } from "./js/transfer-modal.js";
 
 // Lines the log keeps; older ones are dropped
@@ -479,15 +480,14 @@ class SkellyApp {
 	 */
 	initializeAdvancedMenu() {
 		const advMenu = $("#advMenu");
-		const advRaw = $("#advRaw");
-		const advFEDC = $("#advFEDC");
-		const advFileDetails = $("#advFileDetails");
-
-		// Load saved state
-		advRaw.checked = localStorage.getItem(STORAGE_KEYS.ADV_RAW) === "1";
-		advFEDC.checked = localStorage.getItem(STORAGE_KEYS.ADV_FEDC) === "1";
-		advFileDetails.checked =
-			localStorage.getItem(STORAGE_KEYS.SHOW_FILE_DETAILS) === "1";
+		const applyVisibility = () => this.applyAdvancedVisibility();
+		for (const [selector, key] of [
+			["#advRaw", STORAGE_KEYS.ADV_RAW],
+			["#advFEDC", STORAGE_KEYS.ADV_FEDC],
+			["#advFileDetails", STORAGE_KEYS.SHOW_FILE_DETAILS],
+		]) {
+			bindStoredCheckbox($(selector), key, { onChange: applyVisibility });
+		}
 
 		// Toggle menu
 		$("#btnAdvanced")?.addEventListener("click", (e) => {
@@ -502,22 +502,6 @@ class SkellyApp {
 			}
 		});
 
-		// Save state on change
-		[advRaw, advFEDC, advFileDetails].forEach((el) => {
-			el?.addEventListener("change", () => {
-				localStorage.setItem(STORAGE_KEYS.ADV_RAW, advRaw.checked ? "1" : "0");
-				localStorage.setItem(
-					STORAGE_KEYS.ADV_FEDC,
-					advFEDC.checked ? "1" : "0",
-				);
-				localStorage.setItem(
-					STORAGE_KEYS.SHOW_FILE_DETAILS,
-					advFileDetails.checked ? "1" : "0",
-				);
-				this.applyAdvancedVisibility();
-			});
-		});
-
 		this.applyAdvancedVisibility();
 	}
 
@@ -525,16 +509,11 @@ class SkellyApp {
 	 * Apply advanced feature visibility
 	 */
 	applyAdvancedVisibility() {
-		const advRaw = $("#advRaw");
-		const advFileDetails = $("#advFileDetails");
-
-		$("#advRawBlock")?.classList.toggle("hidden", !advRaw?.checked);
-
-		// Toggle detail columns visibility
-		const showDetails = advFileDetails?.checked;
-		document.querySelectorAll(".detail-column").forEach((col) => {
-			col.style.display = showDetails ? "" : "none";
-		});
+		$("#advRawBlock")?.classList.toggle("hidden", !$("#advRaw")?.checked);
+		$("#filesTable")?.classList.toggle(
+			"hide-details",
+			!$("#advFileDetails")?.checked,
+		);
 	}
 
 	/**
@@ -542,20 +521,20 @@ class SkellyApp {
 	 */
 	initializeLogFilter() {
 		const logFilterMenu = $("#logFilterMenu");
-		const logFilterNormal = $("#logFilterNormal");
-		const logFilterWarning = $("#logFilterWarning");
-		const logFilterTx = $("#logFilterTx");
-		const logFilterRx = $("#logFilterRx");
 
-		// Load saved state (default to all checked)
-		logFilterNormal.checked =
-			localStorage.getItem(STORAGE_KEYS.LOG_FILTER_NORMAL) !== "0";
-		logFilterWarning.checked =
-			localStorage.getItem(STORAGE_KEYS.LOG_FILTER_WARNING) !== "0";
-		logFilterTx.checked =
-			localStorage.getItem(STORAGE_KEYS.LOG_FILTER_TX) !== "0";
-		logFilterRx.checked =
-			localStorage.getItem(STORAGE_KEYS.LOG_FILTER_RX) !== "0";
+		// Every kind of line shows until it is unchecked
+		const applyFilter = () => this.applyLogFilter();
+		for (const [selector, key] of [
+			["#logFilterNormal", STORAGE_KEYS.LOG_FILTER_NORMAL],
+			["#logFilterWarning", STORAGE_KEYS.LOG_FILTER_WARNING],
+			["#logFilterTx", STORAGE_KEYS.LOG_FILTER_TX],
+			["#logFilterRx", STORAGE_KEYS.LOG_FILTER_RX],
+		]) {
+			bindStoredCheckbox($(selector), key, {
+				fallback: true,
+				onChange: applyFilter,
+			});
+		}
 
 		// Toggle menu
 		$("#btnLogFilter")?.addEventListener("click", (e) => {
@@ -569,31 +548,6 @@ class SkellyApp {
 				logFilterMenu?.classList.add("hidden");
 			}
 		});
-
-		// Save state and apply filter on change
-		[logFilterNormal, logFilterWarning, logFilterTx, logFilterRx].forEach(
-			(el) => {
-				el?.addEventListener("change", () => {
-					localStorage.setItem(
-						STORAGE_KEYS.LOG_FILTER_NORMAL,
-						logFilterNormal.checked ? "1" : "0",
-					);
-					localStorage.setItem(
-						STORAGE_KEYS.LOG_FILTER_WARNING,
-						logFilterWarning.checked ? "1" : "0",
-					);
-					localStorage.setItem(
-						STORAGE_KEYS.LOG_FILTER_TX,
-						logFilterTx.checked ? "1" : "0",
-					);
-					localStorage.setItem(
-						STORAGE_KEYS.LOG_FILTER_RX,
-						logFilterRx.checked ? "1" : "0",
-					);
-					this.applyLogFilter();
-				});
-			},
-		);
 
 		this.applyLogFilter();
 	}
@@ -644,14 +598,7 @@ class SkellyApp {
 		const timeStr = now.toTimeString().slice(0, 8).replace(/:/g, "-"); // HH-MM-SS
 		const filename = `UltraSkelly-${dateStr}-${timeStr}.log`;
 
-		// Create blob and download
-		const blob = new Blob([logContent], { type: "text/plain" });
-		const url = URL.createObjectURL(blob);
-		const a = document.createElement("a");
-		a.href = url;
-		a.download = filename;
-		a.click();
-		URL.revokeObjectURL(url);
+		downloadBlob(filename, new Blob([logContent], { type: "text/plain" }));
 
 		this.logger.log(`Log saved to ${filename}`, LOG_CLASSES.INFO);
 	}

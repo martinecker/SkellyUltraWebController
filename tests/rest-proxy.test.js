@@ -175,3 +175,70 @@ test("a MAC address connects by address, anything else by name", async () => {
 		{},
 	]);
 });
+
+// --- Requests: JSON POSTs and the errors they end in ---
+
+test("commands go as JSON POSTs with the session", async () => {
+	const { proxy } = await connectedProxy();
+	const sent = [];
+	const poll = globalThis.fetch;
+	globalThis.fetch = async (url, options) => {
+		if (new URL(url).pathname !== "/ble/send_command")
+			return poll(url, options);
+		sent.push({
+			url,
+			method: options.method,
+			headers: options.headers,
+			body: JSON.parse(options.body),
+		});
+		return reply({ success: true });
+	};
+	await proxy.send(Uint8Array.of(0xaa, 0xe0));
+	assert.deepEqual(sent, [
+		{
+			url: "http://proxy:8765/ble/send_command",
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: { session_id: "s1", command: "AAE0" },
+		},
+	]);
+	await proxy.disconnect();
+});
+
+test("failed requests: unreachable server, HTTP error, success false", async () => {
+	const proxy = new RestProxy(new StateManager(), () => {});
+	const consoleError = console.error;
+	console.error = () => {};
+	try {
+		globalThis.fetch = async () => {
+			throw new TypeError("Failed to fetch");
+		};
+		await assert.rejects(proxy.scanDevices("http://proxy:8765"), {
+			message: /^Cannot connect to http:\/\/proxy:8765\. Please check/,
+		});
+		globalThis.fetch = async () => {
+			throw new Error("socket hang up");
+		};
+		await assert.rejects(proxy.scanDevices("http://proxy:8765"), {
+			message: "Network error: socket hang up",
+		});
+
+		globalThis.fetch = async () => reply({ error: "busy" }, 503);
+		await assert.rejects(proxy.connect("http://proxy:8765"), {
+			message: 'HTTP 503: Error - {"error":"busy"}',
+		});
+		assert.equal(proxy.isConnected(), false);
+
+		globalThis.fetch = async () =>
+			reply({ success: false, error: "No device" });
+		await assert.rejects(proxy.connect("http://proxy:8765"), {
+			message: "No device",
+		});
+		globalThis.fetch = async () => reply({ success: false });
+		await assert.rejects(proxy.scanDevices("http://proxy:8765"), {
+			message: "Scan failed",
+		});
+	} finally {
+		console.error = consoleError;
+	}
+});

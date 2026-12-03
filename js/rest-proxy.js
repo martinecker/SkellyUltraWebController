@@ -7,6 +7,26 @@ import { LOG_CLASSES } from "./constants.js";
 import { bytesToHex, hexToBytes } from "./protocol.js";
 
 /**
+ * The error for a request that didn't reach the REST server
+ * @param {string} baseUrl
+ * @param {Error} fetchError - What fetch threw
+ * @returns {Error}
+ */
+function unreachableError(baseUrl, fetchError) {
+	// Browsers report an unreachable server (or a blocked HTTP request from
+	// an HTTPS page) as a TypeError "Failed to fetch"
+	if (
+		fetchError.name === "TypeError" ||
+		fetchError.message.includes("Failed to fetch")
+	) {
+		return new Error(
+			`Cannot connect to ${baseUrl}. Please check: 1) Server is running, 2) URL is correct, 3) Not a mixed content issue (HTTPS→HTTP blocked)`,
+		);
+	}
+	return new Error(`Network error: ${fetchError.message}`);
+}
+
+/**
  * REST Server Proxy for BLE Communication
  */
 export class RestProxy {
@@ -62,6 +82,47 @@ export class RestProxy {
 	}
 
 	/**
+	 * Send a request to the REST server and return its JSON reply
+	 * @param {string} path - Path and query, e.g. "/ble/connect"
+	 * @param {Object} [body] - Sent as a JSON POST; a GET without it
+	 * @param {string} [failure] - The error when the reply says
+	 *   success: false without saying why
+	 * @returns {Promise<Object>} The reply, with success: true
+	 * @throws {Error} When the server can't be reached, answers with an HTTP
+	 *   error (the message has the reply's text) or says success: false
+	 */
+	async request(path, body, failure = "Request failed") {
+		const options =
+			body === undefined
+				? undefined
+				: {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify(body),
+					};
+		let response;
+		try {
+			response = await fetch(`${this.baseUrl}${path}`, options);
+		} catch (fetchError) {
+			console.error("Fetch failed:", fetchError);
+			throw unreachableError(this.baseUrl, fetchError);
+		}
+
+		if (!response.ok) {
+			const errorText = await response.text().catch(() => "");
+			throw new Error(
+				`HTTP ${response.status}: ${response.statusText}${errorText ? ` - ${errorText}` : ""}`,
+			);
+		}
+
+		const data = await response.json();
+		if (!data.success) {
+			throw new Error(data.error || failure);
+		}
+		return data;
+	}
+
+	/**
 	 * Scan for BLE devices via REST proxy
 	 * @param {string} baseUrl - REST server base URL
 	 * @param {string} nameFilter - Optional device name filter
@@ -78,38 +139,12 @@ export class RestProxy {
 			}
 			params.append("timeout", timeout.toString());
 
-			const scanUrl = `${this.baseUrl}/ble/scan_devices?${params.toString()}`;
 			this.log(`Scanning for devices via REST proxy...`, LOG_CLASSES.WARNING);
-
-			let response;
-			try {
-				response = await fetch(scanUrl);
-			} catch (fetchError) {
-				console.error("Fetch failed:", fetchError);
-				// Check for common network issues
-				if (
-					fetchError.message.includes("Failed to fetch") ||
-					fetchError.name === "TypeError"
-				) {
-					throw new Error(
-						`Cannot connect to ${this.baseUrl}. Please check: 1) Server is running, 2) URL is correct, 3) Not a mixed content issue (HTTPS→HTTP blocked)`,
-					);
-				}
-				throw new Error(`Network error: ${fetchError.message}`);
-			}
-
-			if (!response.ok) {
-				const errorText = await response.text();
-				console.error("Scan error response:", errorText);
-				throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-			}
-
-			const data = await response.json();
-
-			if (!data.success) {
-				throw new Error(data.error || "Scan failed");
-			}
-
+			const data = await this.request(
+				`/ble/scan_devices?${params.toString()}`,
+				undefined,
+				"Scan failed",
+			);
 			return data.devices || [];
 		} catch (error) {
 			console.error("Scan error:", error);
@@ -144,44 +179,11 @@ export class RestProxy {
 				LOG_CLASSES.WARNING,
 			);
 
-			// Send connect request
-			const connectUrl = `${this.baseUrl}/ble/connect`;
-
-			let response;
-			try {
-				response = await fetch(connectUrl, {
-					method: "POST",
-					headers: {
-						"Content-Type": "application/json",
-					},
-					body: JSON.stringify(requestBody),
-				});
-			} catch (fetchError) {
-				console.error("Fetch failed:", fetchError);
-				if (
-					fetchError.message.includes("Failed to fetch") ||
-					fetchError.name === "TypeError"
-				) {
-					throw new Error(
-						`Cannot connect to ${this.baseUrl}. Please check: 1) Server is running, 2) URL is correct, 3) Not a mixed content issue (HTTPS→HTTP blocked)`,
-					);
-				}
-				throw new Error(`Network error: ${fetchError.message}`);
-			}
-
-			if (!response.ok) {
-				const errorText = await response.text();
-				console.error("Error response:", errorText);
-				throw new Error(
-					`HTTP ${response.status}: ${response.statusText} - ${errorText}`,
-				);
-			}
-
-			const data = await response.json();
-
-			if (!data.success) {
-				throw new Error(data.error || "Connection failed");
-			}
+			const data = await this.request(
+				"/ble/connect",
+				requestBody,
+				"Connection failed",
+			);
 
 			// Store session info
 			this.sessionId = data.session_id;
@@ -231,20 +233,12 @@ export class RestProxy {
 			this.stopKeepalive();
 
 			if (this.sessionId) {
-				// Send disconnect request
-				const response = await fetch(`${this.baseUrl}/ble/disconnect`, {
-					method: "POST",
-					headers: {
-						"Content-Type": "application/json",
-					},
-					body: JSON.stringify({
-						session_id: this.sessionId,
-					}),
-				});
-
-				if (response.ok) {
-					this.log("Disconnected from REST proxy", LOG_CLASSES.WARNING);
-				}
+				await this.request(
+					"/ble/disconnect",
+					{ session_id: this.sessionId },
+					"Disconnect failed",
+				);
+				this.log("Disconnected from REST proxy", LOG_CLASSES.WARNING);
 			}
 		} catch (error) {
 			this.log(
@@ -271,26 +265,11 @@ export class RestProxy {
 		this.log(`TX ${hex}`, LOG_CLASSES.TX);
 
 		try {
-			const response = await fetch(`${this.baseUrl}/ble/send_command`, {
-				method: "POST",
-				headers: {
-					"Content-Type": "application/json",
-				},
-				body: JSON.stringify({
-					session_id: this.sessionId,
-					command: hex,
-				}),
-			});
-
-			if (!response.ok) {
-				throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-			}
-
-			const data = await response.json();
-
-			if (!data.success) {
-				throw new Error(data.error || "Send command failed");
-			}
+			await this.request(
+				"/ble/send_command",
+				{ session_id: this.sessionId, command: hex },
+				"Send command failed",
+			);
 		} catch (error) {
 			this.log(`REST proxy send error: ${error.message}`, LOG_CLASSES.WARNING);
 			throw error;

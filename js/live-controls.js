@@ -3,7 +3,7 @@
  * (cluster 0), and showing what the device reports (BBE1)
  */
 
-import { DEVICE_PROFILES, DEVICE_TYPES, LOG_CLASSES } from "./constants.js";
+import { LOG_CLASSES } from "./constants.js";
 import {
 	buildSetAllLights,
 	isScenePreset,
@@ -105,14 +105,6 @@ export class LiveControls {
 		}
 	}
 
-	/** The active device profile */
-	get profile() {
-		return (
-			DEVICE_PROFILES[this.state.deviceType] ||
-			DEVICE_PROFILES[DEVICE_TYPES.SKELLY]
-		);
-	}
-
 	/**
 	 * Build the live light controls, one group per light of the profile,
 	 * showing what the device last reported, if anything
@@ -184,7 +176,7 @@ export class LiveControls {
 				if (!canSend()) return;
 				await trySend(this.log, `Set ${label} mode`, async () => {
 					await sendSetLightMode(this.connection, 0, "", channel, mode);
-					const modeLabel = this.profile.lightModes[mode - 1];
+					const modeLabel = this.state.profile.lightModes[mode - 1];
 					this.log(`Set ${label} mode to ${mode} (${modeLabel ?? "?"})`);
 				});
 			},
@@ -291,7 +283,7 @@ export class LiveControls {
 		bindMovementGrid($("#liveMove"), (parts) =>
 			trySend(this.log, "Set movement", async () => {
 				if (!this.connection.isConnected()) return;
-				const bits = bitsFromParts(this.profile, parts);
+				const bits = bitsFromParts(this.state.profile, parts);
 				await sendSetMovementAction(this.connection, 0, "", bits);
 				this.log(
 					parts.length > 0
@@ -317,7 +309,8 @@ export class LiveControls {
 		// Movement icons from the action bitfield
 		if (live.action != null) {
 			const bits = parseInt(live.action, 10);
-			if (!Number.isNaN(bits)) showMovement($("#liveMove"), this.profile, bits);
+			if (!Number.isNaN(bits))
+				showMovement($("#liveMove"), this.state.profile, bits);
 		}
 
 		// Eye icon selection

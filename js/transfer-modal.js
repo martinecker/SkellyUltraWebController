@@ -9,9 +9,15 @@ import {
 	STORAGE_KEYS,
 	TRANSFER_CONFIG,
 } from "./constants.js";
-import { $ } from "./dom.js";
+import { $, downloadBlob } from "./dom.js";
 import { ElevenLabsClient } from "./elevenlabs.js";
 import { hideModal, showModal } from "./modal-stack.js";
+import {
+	bindStoredCheckbox,
+	bindStoredSelect,
+	bindStoredSlider,
+	readStoredInt,
+} from "./stored-settings.js";
 
 /**
  * Truncate a filename to fit the device's length limit, preserving the
@@ -199,16 +205,8 @@ export class TransferModalManager {
 			$("#panelElevenLabs")?.classList.toggle("hidden", value !== "elevenlabs");
 		};
 
-		// Restore persisted selection
-		const saved = localStorage.getItem(STORAGE_KEYS.FILE_SOURCE);
-		if (saved) select.value = saved;
-
+		bindStoredSelect(select, STORAGE_KEYS.FILE_SOURCE, showSource);
 		showSource(select.value);
-
-		select.addEventListener("change", (e) => {
-			localStorage.setItem(STORAGE_KEYS.FILE_SOURCE, e.target.value);
-			showSource(e.target.value);
-		});
 	}
 
 	/**
@@ -227,10 +225,7 @@ export class TransferModalManager {
 		// Restore persisted values
 		const savedKey =
 			localStorage.getItem(STORAGE_KEYS.ELEVENLABS_API_KEY) || "";
-		const savedModel =
-			localStorage.getItem(STORAGE_KEYS.ELEVENLABS_MODEL) || "";
 		if (savedKey) apiKeyInput.value = savedKey;
-		if (savedModel && modelSelect) modelSelect.value = savedModel;
 
 		// Invalidate TTS cache whenever any synthesis input changes
 		const invalidateCache = () => {
@@ -238,10 +233,11 @@ export class TransferModalManager {
 		};
 
 		// Persist model selection + invalidate cache
-		modelSelect?.addEventListener("change", (e) => {
-			localStorage.setItem(STORAGE_KEYS.ELEVENLABS_MODEL, e.target.value);
-			invalidateCache();
-		});
+		bindStoredSelect(
+			modelSelect,
+			STORAGE_KEYS.ELEVENLABS_MODEL,
+			invalidateCache,
+		);
 
 		// Clear key
 		btnClear?.addEventListener("click", () => {
@@ -311,20 +307,10 @@ export class TransferModalManager {
 			return;
 		}
 
-		const apiKey = $("#elApiKey")?.value?.trim();
-		const voiceId = $("#elVoice")?.value;
-		const modelId = $("#elModel")?.value;
-		const text = $("#elText")?.value?.trim();
+		const inputs = this.readElevenLabsInputs();
+		if (!inputs) return;
 
-		if (!apiKey || !voiceId || !text) {
-			this.log(
-				"Fill in API key, voice, and text to preview.",
-				LOG_CLASSES.WARNING,
-			);
-			return;
-		}
-
-		const rawMp3 = await this.getElTTSBytes(apiKey, voiceId, modelId, text);
+		const rawMp3 = await this.getElTTSBytes(inputs);
 		if (!rawMp3) return;
 
 		const blob = new Blob([rawMp3], { type: "audio/mpeg" });
@@ -358,37 +344,47 @@ export class TransferModalManager {
 	 * Synthesizes (or reuses cache) and triggers a browser download.
 	 */
 	async handleTTSSave() {
-		const apiKey = $("#elApiKey")?.value?.trim();
-		const voiceId = $("#elVoice")?.value;
-		const modelId = $("#elModel")?.value;
-		const text = $("#elText")?.value?.trim();
+		const inputs = this.readElevenLabsInputs();
+		if (!inputs) return;
 
-		if (!apiKey || !voiceId || !text) {
-			this.log(
-				"Fill in API key, voice, and text to save.",
-				LOG_CLASSES.WARNING,
-			);
-			return;
-		}
-
-		const rawMp3 = await this.getElTTSBytes(apiKey, voiceId, modelId, text);
+		const rawMp3 = await this.getElTTSBytes(inputs);
 		if (!rawMp3) return;
 
-		const suggestedName = ttsFileName(text);
-
-		const blob = new Blob([rawMp3], { type: "audio/mpeg" });
-		const url = URL.createObjectURL(blob);
-		const a = document.createElement("a");
-		a.href = url;
-		a.download = suggestedName;
-		a.click();
-		URL.revokeObjectURL(url);
+		downloadBlob(
+			ttsFileName(inputs.text),
+			new Blob([rawMp3], { type: "audio/mpeg" }),
+		);
 	}
 
 	/**
-	 * @returns {Promise<Uint8Array|null>}
+	 * The ElevenLabs inputs of the dialog. Logs what is missing instead, if
+	 * the API key, the voice or the text is.
+	 * @returns {{apiKey: string, voiceId: string, modelId: string, text: string}|null}
 	 */
-	async getElTTSBytes(apiKey, voiceId, modelId, text) {
+	readElevenLabsInputs() {
+		const inputs = {
+			apiKey: $("#elApiKey")?.value?.trim() ?? "",
+			voiceId: $("#elVoice")?.value ?? "",
+			modelId: $("#elModel")?.value ?? "",
+			text: $("#elText")?.value?.trim() ?? "",
+		};
+		const missing = (message) => {
+			this.log(message, LOG_CLASSES.WARNING);
+			return null;
+		};
+		if (!inputs.apiKey) return missing("Enter your ElevenLabs API key.");
+		if (!inputs.voiceId) return missing("Select a voice.");
+		if (!inputs.text) return missing("Enter the text to synthesize.");
+		return inputs;
+	}
+
+	/**
+	 * Speech for the ElevenLabs inputs: the bytes made last time if the
+	 * inputs are the same, else new ones from ElevenLabs
+	 * @param {{apiKey: string, voiceId: string, modelId: string, text: string}} inputs
+	 * @returns {Promise<Uint8Array|null>} null after logging a failure
+	 */
+	async getElTTSBytes({ apiKey, voiceId, modelId, text }) {
 		const cacheKey = `${apiKey}||${voiceId}||${modelId}||${text}`;
 		if (this.elCache.key === cacheKey && this.elCache.bytes) {
 			this.log("Using cached ElevenLabs audio.");
@@ -478,37 +474,12 @@ export class TransferModalManager {
 		const convertOpts = $("#convertOpts");
 		const mp3Kbps = $("#mp3Kbps");
 
-		// Load saved bitrate preferences from localStorage
-		const savedBitrateOverride =
-			localStorage.getItem(STORAGE_KEYS.BITRATE_OVERRIDE) === "true";
-		const savedBitrate = localStorage.getItem(STORAGE_KEYS.BITRATE);
-
-		// Restore checkbox state and visibility
-		if (chkBitrateOverride) {
-			chkBitrateOverride.checked = savedBitrateOverride;
-			if (savedBitrateOverride) {
-				convertOpts?.classList.remove("hidden");
-			}
-		}
-
-		// Restore bitrate selection
-		if (mp3Kbps && savedBitrate) {
-			mp3Kbps.value = savedBitrate;
-		}
-
-		// Toggle bitrate options and save preference
-		chkBitrateOverride?.addEventListener("change", (e) => {
-			convertOpts?.classList.toggle("hidden", !e.target.checked);
-			localStorage.setItem(
-				STORAGE_KEYS.BITRATE_OVERRIDE,
-				e.target.checked.toString(),
-			);
+		const showOptions = (on) => convertOpts?.classList.toggle("hidden", !on);
+		bindStoredCheckbox(chkBitrateOverride, STORAGE_KEYS.BITRATE_OVERRIDE, {
+			onChange: showOptions,
 		});
-
-		// Save bitrate selection when changed
-		mp3Kbps?.addEventListener("change", (e) => {
-			localStorage.setItem(STORAGE_KEYS.BITRATE, e.target.value);
-		});
+		showOptions(chkBitrateOverride?.checked);
+		bindStoredSelect(mp3Kbps, STORAGE_KEYS.BITRATE);
 	}
 
 	/**
@@ -520,23 +491,14 @@ export class TransferModalManager {
 		const chunkSizeSlider = $("#chunkSizeSlider");
 		const chunkSizeValue = $("#chunkSizeValue");
 
-		// Load saved preferences from localStorage
-		const savedOverride =
-			localStorage.getItem(STORAGE_KEYS.CHUNK_OVERRIDE) === "true";
 		// The size the user last set, if it is in range; read when needed, since
 		// the slider saves it
-		const savedChunkSize = () => {
-			const size = parseInt(localStorage.getItem(STORAGE_KEYS.CHUNK_SIZE), 10);
-			return size >= TRANSFER_CONFIG.MIN_CHUNK_SIZE &&
-				size <= TRANSFER_CONFIG.MAX_CHUNK_SIZE
-				? size
-				: null;
-		};
-		const showChunkSize = (size) => {
-			if (!chunkSizeSlider || !chunkSizeValue) return;
-			chunkSizeSlider.value = size;
-			chunkSizeValue.textContent = size;
-		};
+		const savedChunkSize = () =>
+			readStoredInt(
+				STORAGE_KEYS.CHUNK_SIZE,
+				TRANSFER_CONFIG.MIN_CHUNK_SIZE,
+				TRANSFER_CONFIG.MAX_CHUNK_SIZE,
+			);
 
 		// The saved size, else what the MTU allows (the default before a
 		// connect)
@@ -544,40 +506,26 @@ export class TransferModalManager {
 			chunkSizeSlider.min = TRANSFER_CONFIG.MIN_CHUNK_SIZE;
 			chunkSizeSlider.max = TRANSFER_CONFIG.MAX_CHUNK_SIZE;
 		}
-		showChunkSize(savedChunkSize() ?? this.fileManager.autoChunkSize());
+		const showChunkSize = bindStoredSlider(
+			chunkSizeSlider,
+			chunkSizeValue,
+			STORAGE_KEYS.CHUNK_SIZE,
+			savedChunkSize() ?? this.fileManager.autoChunkSize(),
+		);
 
-		// Restore checkbox state and visibility
-		if (chkChunkOverride) {
-			chkChunkOverride.checked = savedOverride;
-			if (savedOverride) {
-				chunkOverrideOpts?.classList.remove("hidden");
-			}
-		}
-
-		// Toggle chunk override options
-		chkChunkOverride?.addEventListener("change", (e) => {
-			chunkOverrideOpts?.classList.toggle("hidden", !e.target.checked);
-
-			// Save preference
-			localStorage.setItem(
-				STORAGE_KEYS.CHUNK_OVERRIDE,
-				e.target.checked.toString(),
-			);
-
-			// Turning the override on without a saved size starts from what
-			// the MTU allows now
-			if (e.target.checked && savedChunkSize() === null) {
-				showChunkSize(this.fileManager.autoChunkSize());
-			}
+		const showOptions = (on) =>
+			chunkOverrideOpts?.classList.toggle("hidden", !on);
+		bindStoredCheckbox(chkChunkOverride, STORAGE_KEYS.CHUNK_OVERRIDE, {
+			onChange: (on) => {
+				showOptions(on);
+				// Turning the override on without a saved size starts from what
+				// the MTU allows now
+				if (on && savedChunkSize() === null) {
+					showChunkSize(this.fileManager.autoChunkSize());
+				}
+			},
 		});
-
-		// Update chunk size display when slider changes and save to localStorage
-		chunkSizeSlider?.addEventListener("input", (e) => {
-			if (chunkSizeValue) {
-				chunkSizeValue.textContent = e.target.value;
-			}
-			localStorage.setItem(STORAGE_KEYS.CHUNK_SIZE, e.target.value);
-		});
+		showOptions(chkChunkOverride?.checked);
 	}
 
 	/**
@@ -600,43 +548,23 @@ export class TransferModalManager {
 		const chunkDelaySlider = $("#chunkDelaySlider");
 		const chunkDelayValue = $("#chunkDelayValue");
 
-		// Load saved preferences from localStorage
-		const savedOverride =
-			localStorage.getItem(STORAGE_KEYS.CHUNK_DELAY_OVERRIDE) === "true";
-		const savedDelay = parseInt(
-			localStorage.getItem(STORAGE_KEYS.CHUNK_DELAY),
-			10,
+		bindStoredSlider(
+			chunkDelaySlider,
+			chunkDelayValue,
+			STORAGE_KEYS.CHUNK_DELAY,
+			readStoredInt(
+				STORAGE_KEYS.CHUNK_DELAY,
+				TRANSFER_CONFIG.MIN_CHUNK_DELAY_MS,
+				TRANSFER_CONFIG.MAX_CHUNK_DELAY_MS,
+			) ?? TRANSFER_CONFIG.CHUNK_DELAY_MS,
 		);
 
-		if (chunkDelaySlider && chunkDelayValue) {
-			const initialDelay =
-				savedDelay >= TRANSFER_CONFIG.MIN_CHUNK_DELAY_MS &&
-				savedDelay <= TRANSFER_CONFIG.MAX_CHUNK_DELAY_MS
-					? savedDelay
-					: TRANSFER_CONFIG.CHUNK_DELAY_MS;
-			chunkDelaySlider.value = initialDelay;
-			chunkDelayValue.textContent = initialDelay;
-		}
-
-		if (chkDelayOverride) {
-			chkDelayOverride.checked = savedOverride;
-			delayOverrideOpts?.classList.toggle("hidden", !savedOverride);
-		}
-
-		chkDelayOverride?.addEventListener("change", (e) => {
-			delayOverrideOpts?.classList.toggle("hidden", !e.target.checked);
-			localStorage.setItem(
-				STORAGE_KEYS.CHUNK_DELAY_OVERRIDE,
-				e.target.checked.toString(),
-			);
+		const showOptions = (on) =>
+			delayOverrideOpts?.classList.toggle("hidden", !on);
+		bindStoredCheckbox(chkDelayOverride, STORAGE_KEYS.CHUNK_DELAY_OVERRIDE, {
+			onChange: showOptions,
 		});
-
-		chunkDelaySlider?.addEventListener("input", (e) => {
-			if (chunkDelayValue) {
-				chunkDelayValue.textContent = e.target.value;
-			}
-			localStorage.setItem(STORAGE_KEYS.CHUNK_DELAY, e.target.value);
-		});
+		showOptions(chkDelayOverride?.checked);
 	}
 
 	/**
@@ -758,28 +686,13 @@ export class TransferModalManager {
 
 		if (source === "elevenlabs") {
 			// --- ElevenLabs TTS path ---
-			const apiKey = $("#elApiKey")?.value?.trim();
-			const voiceId = $("#elVoice")?.value;
-			const modelId = $("#elModel")?.value;
-			const text = $("#elText")?.value?.trim();
+			const inputs = this.readElevenLabsInputs();
+			if (!inputs) return false;
 
-			if (!apiKey) {
-				this.log("Enter your ElevenLabs API key.", LOG_CLASSES.WARNING);
-				return false;
-			}
-			if (!voiceId) {
-				this.log("Select a voice.", LOG_CLASSES.WARNING);
-				return false;
-			}
-			if (!text) {
-				this.log("Enter the text to synthesize.", LOG_CLASSES.WARNING);
-				return false;
-			}
-
-			const rawMp3 = await this.getElTTSBytes(apiKey, voiceId, modelId, text);
+			const rawMp3 = await this.getElTTSBytes(inputs);
 			if (!rawMp3) return false;
 
-			const rawName = ttsFileName(text);
+			const rawName = ttsFileName(inputs.text);
 
 			if ($("#chkConvert")?.checked) {
 				const kbps = this.mp3Kbps();

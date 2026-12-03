@@ -8,6 +8,20 @@ import { LOG_CLASSES } from "./constants.js";
 export const $ = (selector) => document.querySelector(selector);
 
 /**
+ * Hand data to the browser as a file download
+ * @param {string} fileName - Suggested name of the saved file
+ * @param {Blob} blob
+ */
+export function downloadBlob(fileName, blob) {
+	const url = URL.createObjectURL(blob);
+	const link = document.createElement("a");
+	link.href = url;
+	link.download = fileName;
+	link.click();
+	URL.revokeObjectURL(url);
+}
+
+/**
  * Run what a UI control does when it talks to the device. A failure (a
  * write that didn't go out, no reply) is logged as "<action> failed: …"
  * instead of ending up as an unhandled rejection in the console.

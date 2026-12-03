@@ -69,6 +69,8 @@
     /* Log filter (applyLogFilter): hide the unchecked kinds of lines */
     #log.hide-normal .line.normal, #log.hide-warn .line.warn,
     #log.hide-tx .line.tx, #log.hide-rx .line.rx { display: none; }
+    /* File details off (applyAdvancedVisibility): no serial, slot, cluster */
+    #filesTable.hide-details .detail-column { display: none; }
     .small { font-size:12px; }
     .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
     .spacer { height:8px; }
