@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Main Application Entry Point
  * Orchestrates all modules and initializes the application
  */

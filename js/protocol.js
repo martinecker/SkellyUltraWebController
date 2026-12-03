@@ -3,7 +3,7 @@
  * Handles BLE protocol encoding/decoding, CRC calculation, and command building
  */
 
-import { PADDING, PROTOCOL_MARKERS } from "./constants.js";
+import { PROTOCOL_MARKERS } from "./constants.js";
 
 /**
  * Calculate CRC8 checksum for BLE protocol
@@ -112,14 +112,23 @@ export function decodeUtf16le(u8) {
 	return s;
 }
 
+// Commands carry at least this many payload bytes (zeros after a shorter
+// payload), as the phone app sends them
+const MIN_PAYLOAD_BYTES = 8;
+
 /**
- * Build command with CRC
+ * Build a command with its CRC. A query is just buildCommand(tag).
  * @param {string} tag - Command tag (4 hex chars including AA prefix)
- * @param {string} payloadHex - Payload as hex string
- * @param {number} minBytes - Minimum payload bytes (for padding)
+ * @param {string} [payloadHex] - Payload as hex string
+ * @param {number} [minBytes] - Pad the payload with zeros to this many
+ *   bytes (0 for none, as for data chunks)
  * @returns {Uint8Array} - Complete command bytes with CRC
  */
-export function buildCommand(tag, payloadHex = "", minBytes = PADDING.DEFAULT) {
+export function buildCommand(
+	tag,
+	payloadHex = "",
+	minBytes = MIN_PAYLOAD_BYTES,
+) {
 	const p = (payloadHex || "").replace(/\s+/g, "").toUpperCase();
 	const minLen = Math.max(0, (minBytes | 0) * 2);
 	const padded = p.length < minLen ? p + "0".repeat(minLen - p.length) : p;
@@ -153,20 +162,14 @@ export function getAsciiFromHex(hexString) {
  *   (marker + name bytes) before the marker. Required by the per-file
  *   setting commands (AAF2/F3/F4/F6/F9/CA/C9); the transfer commands
  *   (AAC0/AAC3) take the bare marker instead.
- * @returns {Object} - {fullPayload}
+ * @returns {string} The payload as hex ("00" for an empty name)
  */
 export function buildFilenamePayload(name, { withLength = false } = {}) {
-	if (!name?.trim()) {
-		return { fullPayload: "00" };
-	}
+	if (!name?.trim()) return "00";
 
 	const nameHex = utf16leHex(name.trim());
 	const marker = PROTOCOL_MARKERS.FILENAME + nameHex;
-	const fullPayload = withLength
-		? intToHex(marker.length / 2, 1) + marker
-		: marker;
-
-	return { fullPayload };
+	return withLength ? intToHex(marker.length / 2, 1) + marker : marker;
 }
 
 /**

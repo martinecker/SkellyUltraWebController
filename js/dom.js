@@ -8,6 +8,16 @@ import { LOG_CLASSES } from "./constants.js";
 export const $ = (selector) => document.querySelector(selector);
 
 /**
+ * Set the text of the element matching a CSS selector, if the page has it
+ * @param {string} selector
+ * @param {string|number} text
+ */
+export function setText(selector, text) {
+	const element = $(selector);
+	if (element) element.textContent = text;
+}
+
+/**
  * Hand data to the browser as a file download
  * @param {string} fileName - Suggested name of the saved file
  * @param {Blob} blob

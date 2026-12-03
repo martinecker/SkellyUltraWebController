@@ -15,7 +15,7 @@ import {
 	liveNameBase,
 	liveNameError,
 } from "./device-settings.js";
-import { $, trySend } from "./dom.js";
+import { $, setText, trySend } from "./dom.js";
 import { hideModal, showModal } from "./modal-stack.js";
 import { buildCommand, intToHex, parseNumberInput } from "./protocol.js";
 
@@ -66,7 +66,7 @@ export class DevicePanel {
 				}
 				const tag = btn.getAttribute("data-q");
 				await trySend(this.log, `Query ${tag}`, () =>
-					this.connection.send(buildCommand(tag, "", 8)),
+					this.connection.send(buildCommand(tag)),
 				);
 			});
 		});
@@ -91,7 +91,7 @@ export class DevicePanel {
 
 			const sent = await trySend(this.log, "Get All", async () => {
 				for (const tag of queries) {
-					await this.connection.send(buildCommand(tag, "", 8));
+					await this.connection.send(buildCommand(tag));
 					// Give the device a moment between queries
 					this.connection.pause(100);
 				}
@@ -108,7 +108,7 @@ export class DevicePanel {
 			const tag = $("#tag")?.value || COMMANDS.QUERY_DEVICE_PARAMS;
 			const payload = $("#payload")?.value || "";
 			await trySend(this.log, "Raw command", async () => {
-				await this.connection.send(buildCommand(tag, payload, 8));
+				await this.connection.send(buildCommand(tag, payload));
 				this.log(
 					`Sent raw command: ${tag} with payload: ${payload || "(empty)"}`,
 				);
@@ -204,10 +204,8 @@ export class DevicePanel {
 		this.log(`Set PIN to ${pin} with BT name "${name}"`);
 
 		// Query device params to get the updated name and PIN back from the device
-		await this.connection.send(buildCommand(COMMANDS.QUERY_LIVE_NAME, "", 8));
-		await this.connection.send(
-			buildCommand(COMMANDS.QUERY_DEVICE_PARAMS, "", 8),
-		);
+		await this.connection.send(buildCommand(COMMANDS.QUERY_LIVE_NAME));
+		await this.connection.send(buildCommand(COMMANDS.QUERY_DEVICE_PARAMS));
 	}
 
 	/**
@@ -226,7 +224,7 @@ export class DevicePanel {
 			await trySend(this.log, "Set volume", async () => {
 				await this.connection.sendLatest(
 					"volume",
-					buildCommand(COMMANDS.SET_VOLUME, intToHex(volume, 1), 8),
+					buildCommand(COMMANDS.SET_VOLUME, intToHex(volume, 1)),
 				);
 				this.log(`Set volume to ${volume}`);
 			});
@@ -259,7 +257,7 @@ export class DevicePanel {
 			return;
 		}
 		await trySend(this.log, `Command ${tag}`, () =>
-			this.connection.send(buildCommand(tag, payload, 8)),
+			this.connection.send(buildCommand(tag, payload)),
 		);
 	}
 
@@ -308,17 +306,14 @@ export class DevicePanel {
 		}
 
 		// Update device info
-		if ($("#statName")) $("#statName").textContent = device.name || "—";
-		if ($("#statVersion"))
-			$("#statVersion").textContent = device.version ?? "—";
-		if ($("#statShowMode"))
-			$("#statShowMode").textContent = device.showMode ?? "—";
-		if ($("#statChannels")) {
-			$("#statChannels").textContent = device.channels.length
-				? device.channels.join(", ")
-				: "—";
-		}
-		if ($("#statBtName")) $("#statBtName").textContent = device.liveName || "—";
+		setText("#statName", device.name || "—");
+		setText("#statVersion", device.version ?? "—");
+		setText("#statShowMode", device.showMode ?? "—");
+		setText(
+			"#statChannels",
+			device.channels.length ? device.channels.join(", ") : "—",
+		);
+		setText("#statBtName", device.liveName || "—");
 
 		// Show warning if the detected firmware version hasn't been tested with this app
 		if (device.version && device.version !== this._warnedFwVersion) {
@@ -337,12 +332,13 @@ export class DevicePanel {
 			if (volNum) volNum.value = device.volume;
 		}
 
-		if ($("#statCapacity")) {
-			$("#statCapacity").textContent =
-				device.capacityKb != null ? `${device.capacityKb} KB remaining` : "—";
-		}
+		setText(
+			"#statCapacity",
+			device.capacityKb != null ? `${device.capacityKb} KB remaining` : "—",
+		);
 
-		if ($("#statFileCount")) {
+		const fileCount = $("#statFileCount");
+		if (fileCount) {
 			const reported = device.fileCount ?? "—";
 			const received = device.filesReceived ?? "—";
 			const mismatch =
@@ -350,44 +346,34 @@ export class DevicePanel {
 				device.filesReceived != null &&
 				device.fileCount !== device.filesReceived;
 
-			$("#statFileCount").textContent = `${received} / ${reported}`;
+			fileCount.textContent = `${received} / ${reported}`;
 
 			// Add warning styling if counts don't match
-			if (mismatch) {
-				$("#statFileCount").style.color = "var(--warn)";
-				$("#statFileCount").title =
-					"Received count differs from reported count";
-			} else {
-				$("#statFileCount").style.color = "";
-				$("#statFileCount").title = "";
-			}
+			fileCount.style.color = mismatch ? "var(--warn)" : "";
+			fileCount.title = mismatch
+				? "Received count differs from reported count"
+				: "";
 		}
 
-		if ($("#statOrder")) {
-			$("#statOrder").textContent = device.order
-				? JSON.stringify(device.order)
-				: "—";
-		}
-
-		if ($("#statPin")) {
-			$("#statPin").textContent = device.pinCode || "—";
-		}
+		setText("#statOrder", device.order ? JSON.stringify(device.order) : "—");
+		setText("#statPin", device.pinCode || "—");
 
 		// Fill the PIN and name inputs only when the device reports a new
 		// value, so other device updates don't overwrite what is being typed
-		if ($("#pinInput") && device.pinCode && device.pinCode !== this.shownPin) {
-			$("#pinInput").value = device.pinCode;
+		const pinInput = $("#pinInput");
+		if (pinInput && device.pinCode && device.pinCode !== this.shownPin) {
+			pinInput.value = device.pinCode;
 			this.shownPin = device.pinCode;
 		}
 
 		// Device name without the "(Live)" suffix
+		const nameInput = $("#deviceNameInput");
 		if (
-			$("#deviceNameInput") &&
+			nameInput &&
 			device.liveName &&
 			device.liveName !== this.shownLiveName
 		) {
-			const displayName = liveNameBase(device.liveName);
-			$("#deviceNameInput").value = displayName;
+			nameInput.value = liveNameBase(device.liveName);
 			this.shownLiveName = device.liveName;
 		}
 	}

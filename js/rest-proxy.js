@@ -104,7 +104,6 @@ export class RestProxy {
 		try {
 			response = await fetch(`${this.baseUrl}${path}`, options);
 		} catch (fetchError) {
-			console.error("Fetch failed:", fetchError);
 			throw unreachableError(this.baseUrl, fetchError);
 		}
 
@@ -147,7 +146,6 @@ export class RestProxy {
 			);
 			return data.devices || [];
 		} catch (error) {
-			console.error("Scan error:", error);
 			this.log(`REST proxy scan error: ${error.message}`, LOG_CLASSES.WARNING);
 			throw error;
 		}

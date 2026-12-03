@@ -211,7 +211,7 @@ export class Uploader {
 		try {
 			reply = await sendAndWait(
 				this.connection,
-				buildCommand(COMMANDS.QUERY_CAPACITY, "", 8),
+				buildCommand(COMMANDS.QUERY_CAPACITY),
 				RESPONSES.CAPACITY,
 				TIMEOUTS.ACK,
 			);
@@ -276,7 +276,7 @@ export class Uploader {
 				if (attempt >= TRANSFER_CONFIG.MAX_ATTEMPTS) {
 					// Leave nothing open on the device
 					upload.open = false;
-					await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND, "", 8));
+					await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND));
 					throw new Error(
 						`Transfer failed after ${attempt} attempts with smaller chunks`,
 					);
@@ -290,16 +290,16 @@ export class Uploader {
 					LOG_CLASSES.WARNING,
 				);
 				upload.open = false;
-				await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND, "", 8));
+				await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND));
 				await sleep(1000); // Give the device time to reset
 				this.checkTransferGoing();
 			}
 
 			// === Phase 4: Confirm Transfer (C3) ===
-			const { fullPayload: c3Payload } = buildFilenamePayload(fileName);
+			const c3Payload = buildFilenamePayload(fileName);
 			const c3Response = await sendAndWait(
 				this.connection,
-				buildCommand(COMMANDS.CONFIRM_FILE, c3Payload, 8),
+				buildCommand(COMMANDS.CONFIRM_FILE, c3Payload),
 				RESPONSES.TRANSFER_CONFIRM,
 				TIMEOUTS.ACK,
 			);
@@ -314,7 +314,7 @@ export class Uploader {
 			// Close the upload on the device, unless Cancel already did
 			if (upload.open && !this.state.transfer.cancel) {
 				await this.connection
-					.send(buildCommand(COMMANDS.CANCEL_SEND, "", 8))
+					.send(buildCommand(COMMANDS.CANCEL_SEND))
 					.catch(() => {});
 			}
 			throw error;
@@ -331,12 +331,12 @@ export class Uploader {
 	async sendOnce(fileBytes, fileName, chunkSize, chunkDelay, upload) {
 		const size = fileBytes.length;
 		const maxPackets = Math.ceil(size / chunkSize);
-		const { fullPayload: filenamePart } = buildFilenamePayload(fileName);
+		const filenamePart = buildFilenamePayload(fileName);
 		const c0Payload =
 			intToHex(size, 4) + intToHex(maxPackets, 2) + filenamePart;
 		const c0Response = await sendAndWait(
 			this.connection,
-			buildCommand(COMMANDS.START_SEND_DATA, c0Payload, 8),
+			buildCommand(COMMANDS.START_SEND_DATA, c0Payload),
 			RESPONSES.START_TRANSFER,
 			TIMEOUTS.ACK,
 		);
@@ -376,9 +376,7 @@ export class Uploader {
 				// Unless the device already ended it while chunks were being sent
 				let failed = reports.takeFailedEnd();
 				if (failed === null) {
-					await this.connection.send(
-						buildCommand(COMMANDS.END_SEND_DATA, "", 8),
-					);
+					await this.connection.send(buildCommand(COMMANDS.END_SEND_DATA));
 					failed = await this.waitForEnd(reports);
 				}
 				if (failed === 0) {
@@ -551,7 +549,7 @@ export class Uploader {
 
 		if (this.connection.isConnected()) {
 			try {
-				await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND, "", 8));
+				await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND));
 			} catch (error) {
 				this.log(`Cancel command error: ${error.message}`, LOG_CLASSES.WARNING);
 			}

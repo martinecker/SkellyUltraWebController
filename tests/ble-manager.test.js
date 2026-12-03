@@ -45,3 +45,27 @@ test("disconnect cleans up once, not again from the GATT event", async () => {
 	assert.equal(logs.filter((line) => line === "Disconnected").length, 1);
 	assert.equal(disconnects(), 1, "reported once");
 });
+
+test("commands are written without response when AE01 offers it", async () => {
+	const { ble } = bleManager();
+	const writes = [];
+	const characteristic = (properties) => ({
+		properties,
+		writeValueWithoutResponse: async (bytes) =>
+			writes.push(["without", [...bytes]]),
+		writeValueWithResponse: async (bytes) => writes.push(["with", [...bytes]]),
+	});
+	ble.device = { gatt: { connected: true } };
+
+	ble.writeCharacteristic = characteristic({
+		write: true,
+		writeWithoutResponse: true,
+	});
+	await ble.send(Uint8Array.of(0xaa, 0xe0));
+	ble.writeCharacteristic = characteristic({ write: true });
+	await ble.send(Uint8Array.of(0xaa, 0xe1));
+	assert.deepEqual(writes, [
+		["without", [0xaa, 0xe0]],
+		["with", [0xaa, 0xe1]],
+	]);
+});

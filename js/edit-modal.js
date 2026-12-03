@@ -333,9 +333,13 @@ export class EditModalManager {
 		this.currentFile.scene = file.scene ?? null;
 
 		// Populate form fields
-		if ($("#edSerial")) $("#edSerial").value = file.serial;
-		if ($("#edCluster")) $("#edCluster").value = file.cluster;
-		if ($("#edName")) $("#edName").value = file.name || "";
+		const show = (selector, value) => {
+			const input = $(selector);
+			if (input) input.value = value;
+		};
+		show("#edSerial", file.serial);
+		show("#edCluster", file.cluster);
+		show("#edName", file.name || "");
 
 		// Lights from the file list, or the defaults
 		for (const ch of this.lights.channels) {

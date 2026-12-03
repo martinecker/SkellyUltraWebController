@@ -4,7 +4,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	buildCommand,
+	buildFilenamePayload,
 	byteHex,
+	bytesToHex,
 	chunkToHex,
 	deviceSpeedToUI,
 	escapeHtml,
@@ -87,4 +90,22 @@ test("number box values are whole numbers within range", () => {
 	assert.equal(parseNumberInput("42.6", 0, 100), 43);
 	assert.equal(parseNumberInput("250", 0, 100), 100);
 	assert.equal(parseNumberInput("-5", 0, 100), 0);
+});
+
+test("commands pad their payload to 8 bytes unless told otherwise", () => {
+	assert.equal(bytesToHex(buildCommand("AAE0")), "AAE0000000000000000073");
+	assert.equal(
+		bytesToHex(buildCommand("AAC1", "0001FF")),
+		"AAC10001FF0000000000D1",
+	);
+	assert.equal(bytesToHex(buildCommand("AAC1", "0001FF", 0)), "AAC10001FFC9");
+});
+
+test("file name payload: marker and UTF-16LE name, with or without length", () => {
+	assert.equal(buildFilenamePayload("ab.mp3"), "5C55610062002E006D0070003300");
+	assert.equal(
+		buildFilenamePayload("ab.mp3", { withLength: true }),
+		"0E5C55610062002E006D0070003300",
+	);
+	assert.equal(buildFilenamePayload("  "), "00");
 });

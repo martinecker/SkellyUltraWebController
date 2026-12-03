@@ -337,7 +337,7 @@ export class ConnectDialog {
 				COMMANDS.QUERY_LIVE_NAME,
 				COMMANDS.QUERY_VERSION,
 			]) {
-				await this.connection.send(buildCommand(tag, "", 8));
+				await this.connection.send(buildCommand(tag));
 				this.connection.pause(50);
 			}
 

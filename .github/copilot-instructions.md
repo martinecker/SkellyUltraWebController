@@ -104,9 +104,9 @@ Device type is persisted via `STORAGE_KEYS.DEVICE_TYPE`. Applied on startup and 
 ### BLE Protocol
 
 All protocol work goes through `js/protocol.js` utilities:
-- Commands are built with `buildCommand(tag, payloadHex, minBytes)` — appends a CRC8 checksum automatically.
+- Commands are built with `buildCommand(tag[, payloadHex])` — pads the payload to 8 bytes and appends a CRC8 checksum; a query is just `buildCommand(tag)`.
 - Command tags are `AA`-prefixed 4-char hex strings; response prefixes are `BB`-prefixed — all defined in `COMMANDS` and `RESPONSES` in `js/constants.js`.
-- Filenames are transmitted as UTF-16 LE with the marker `5C55` (`PROTOCOL_MARKERS.FILENAME`), built via `buildFilenamePayload()`.
+- Filenames are transmitted as UTF-16 LE with the marker `5C55` (`PROTOCOL_MARKERS.FILENAME`), built via `buildFilenamePayload()` (returns the hex string).
 - Effect speed values are inverted between UI and device: use `deviceSpeedToUI()` / `uiSpeedToDevice()` from `protocol.js`.
 
 ### Constants

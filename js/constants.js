@@ -367,11 +367,6 @@ export const STORAGE_KEYS = {
 	LOG_FILTER_RX: "skelly_log_filter_rx",
 };
 
-// Protocol Padding Defaults (bytes)
-export const PADDING = {
-	DEFAULT: 8,
-};
-
 // File Transfer Configuration
 export const TRANSFER_CONFIG = {
 	MIN_CHUNK_SIZE: 15, // What fits the smallest BLE MTU (23 - CHUNK_OVERHEAD)

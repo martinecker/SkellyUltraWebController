@@ -39,11 +39,11 @@ import {
  * @returns {Promise<void>}
  */
 export function sendFileSetting(connection, tag, cluster, fileName, dataHex) {
-	const { fullPayload: namePart } = buildFilenamePayload(fileName, {
+	const namePart = buildFilenamePayload(fileName, {
 		withLength: true,
 	});
 	return connection.send(
-		buildCommand(tag, dataHex + intToHex(cluster, 4) + namePart, 8),
+		buildCommand(tag, dataHex + intToHex(cluster, 4) + namePart),
 	);
 }
 
@@ -220,7 +220,6 @@ export function buildSetAllLights(
 			(cluster === 0 ? "00" : "01") + // audio mode: live / file
 			byteHex(scene, "Scene") +
 			channelsHex,
-		8,
 	);
 }
 
@@ -483,7 +482,7 @@ export function buildSetPinAndName(pin, name, wifiPassword = null) {
 		intToHex(fullName.length, 1) +
 		ascii(fullName);
 	return {
-		bytes: buildCommand(COMMANDS.SET_PIN_AND_NAME, payload, 8),
+		bytes: buildCommand(COMMANDS.SET_PIN_AND_NAME, payload),
 		name: fullName,
 	};
 }

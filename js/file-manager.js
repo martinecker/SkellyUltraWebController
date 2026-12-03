@@ -79,7 +79,7 @@ export class FileManager {
 		this.state.updateFilesMetadata({ fetchTimer: timer });
 
 		try {
-			await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_LIST, "", 8));
+			await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_LIST));
 		} catch (error) {
 			this.log(
 				`Couldn't ask for the file list: ${error.message}`,
@@ -147,10 +147,8 @@ export class FileManager {
 
 		// Send follow-up queries - order response will trigger UI update
 		try {
-			await this.connection.send(buildCommand(COMMANDS.QUERY_CAPACITY, "", 8));
-			await this.connection.send(
-				buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8),
-			);
+			await this.connection.send(buildCommand(COMMANDS.QUERY_CAPACITY));
+			await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_ORDER));
 		} catch (error) {
 			this.log(
 				`Couldn't ask for the play order: ${error.message}`,
@@ -283,7 +281,7 @@ export class FileManager {
 		try {
 			const reply = await sendAndWait(
 				this.connection,
-				buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8),
+				buildCommand(COMMANDS.QUERY_FILE_ORDER),
 				RESPONSES.FILE_ORDER,
 				TIMEOUTS.ORDER_QUERY,
 			);
@@ -529,7 +527,7 @@ export class FileManager {
 		);
 		const reply = await sendAndWait(
 			this.connection,
-			buildCommand(COMMANDS.DELETE_FILE, payload, 8),
+			buildCommand(COMMANDS.DELETE_FILE, payload),
 			RESPONSES.DELETE_FILE,
 			TIMEOUTS.ACK,
 		);
@@ -622,7 +620,7 @@ export class FileManager {
 			const serial = enabledSerials[i];
 			const file = this.state.getFile(serial);
 			const fileOrder = i + 1; // 1-indexed position
-			const { fullPayload: filenamePart } = buildFilenamePayload(file.name, {
+			const filenamePart = buildFilenamePayload(file.name, {
 				withLength: true,
 			});
 
@@ -634,7 +632,7 @@ export class FileManager {
 				filenamePart;
 
 			await this.connection.send(
-				buildCommand(COMMANDS.SET_FILE_ORDER, payload, 8),
+				buildCommand(COMMANDS.SET_FILE_ORDER, payload),
 			);
 			this.log(
 				`Set order: serial=${serial} position=${fileOrder}/${enabledCount}`,
@@ -646,6 +644,6 @@ export class FileManager {
 
 		// Query the new order from device
 		this.log("Querying updated file order...");
-		await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8));
+		await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_ORDER));
 	}
 }

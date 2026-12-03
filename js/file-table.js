@@ -356,7 +356,7 @@ export class FileTable {
 		const playPauseByte = isPlaying ? "00" : "01";
 		await trySend(this.log, isPlaying ? "Stop" : "Play", async () => {
 			await this.connection.send(
-				buildCommand(COMMANDS.PLAY_STOP_FILE, serialHex + playPauseByte, 8),
+				buildCommand(COMMANDS.PLAY_STOP_FILE, serialHex + playPauseByte),
 			);
 			this.log(`${isPlaying ? "Stopping" : "Playing"} file #${serial}`);
 		});

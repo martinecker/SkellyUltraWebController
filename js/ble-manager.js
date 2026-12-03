@@ -279,7 +279,15 @@ export class BLEManager {
 		const hex = bytesToHex(commandBytes);
 		this.log(`TX ${hex}`, LOG_CLASSES.TX);
 
-		await this.writeCharacteristic.writeValue(commandBytes);
+		// AE01 is written without response, like the phone app and the HA
+		// integration do (PROTOCOL.md); with response only if a device
+		// doesn't offer that
+		const characteristic = this.writeCharacteristic;
+		if (characteristic.properties?.writeWithoutResponse) {
+			await characteristic.writeValueWithoutResponse(commandBytes);
+		} else {
+			await characteristic.writeValueWithResponse(commandBytes);
+		}
 	}
 
 	/**

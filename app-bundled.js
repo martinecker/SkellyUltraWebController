@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-03T15:46:28.190137
+ * Generated: 2026-12-03T16:16:07.176857
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -411,11 +411,6 @@ const STORAGE_KEYS = {
 	LOG_FILTER_RX: "skelly_log_filter_rx",
 };
 
-// Protocol Padding Defaults (bytes)
-const PADDING = {
-	DEFAULT: 8,
-};
-
 // File Transfer Configuration
 const TRANSFER_CONFIG = {
 	MIN_CHUNK_SIZE: 15, // What fits the smallest BLE MTU (23 - CHUNK_OVERHEAD)
@@ -704,14 +699,23 @@ function decodeUtf16le(u8) {
 	return s;
 }
 
+// Commands carry at least this many payload bytes (zeros after a shorter
+// payload), as the phone app sends them
+const MIN_PAYLOAD_BYTES = 8;
+
 /**
- * Build command with CRC
+ * Build a command with its CRC. A query is just buildCommand(tag).
  * @param {string} tag - Command tag (4 hex chars including AA prefix)
- * @param {string} payloadHex - Payload as hex string
- * @param {number} minBytes - Minimum payload bytes (for padding)
+ * @param {string} [payloadHex] - Payload as hex string
+ * @param {number} [minBytes] - Pad the payload with zeros to this many
+ *   bytes (0 for none, as for data chunks)
  * @returns {Uint8Array} - Complete command bytes with CRC
  */
-function buildCommand(tag, payloadHex = "", minBytes = PADDING.DEFAULT) {
+function buildCommand(
+	tag,
+	payloadHex = "",
+	minBytes = MIN_PAYLOAD_BYTES,
+) {
 	const p = (payloadHex || "").replace(/\s+/g, "").toUpperCase();
 	const minLen = Math.max(0, (minBytes | 0) * 2);
 	const padded = p.length < minLen ? p + "0".repeat(minLen - p.length) : p;
@@ -745,20 +749,14 @@ function getAsciiFromHex(hexString) {
  *   (marker + name bytes) before the marker. Required by the per-file
  *   setting commands (AAF2/F3/F4/F6/F9/CA/C9); the transfer commands
  *   (AAC0/AAC3) take the bare marker instead.
- * @returns {Object} - {fullPayload}
+ * @returns {string} The payload as hex ("00" for an empty name)
  */
 function buildFilenamePayload(name, { withLength = false } = {}) {
-	if (!name?.trim()) {
-		return { fullPayload: "00" };
-	}
+	if (!name?.trim()) return "00";
 
 	const nameHex = utf16leHex(name.trim());
 	const marker = PROTOCOL_MARKERS.FILENAME + nameHex;
-	const fullPayload = withLength
-		? intToHex(marker.length / 2, 1) + marker
-		: marker;
-
-	return { fullPayload };
+	return withLength ? intToHex(marker.length / 2, 1) + marker : marker;
 }
 
 /**
@@ -903,6 +901,16 @@ function parsePlayOrder(hex) {
 
 /** The first element matching a CSS selector, or null */
 const $ = (selector) => document.querySelector(selector);
+
+/**
+ * Set the text of the element matching a CSS selector, if the page has it
+ * @param {string} selector
+ * @param {string|number} text
+ */
+function setText(selector, text) {
+	const element = $(selector);
+	if (element) element.textContent = text;
+}
 
 /**
  * Hand data to the browser as a file download
@@ -1139,11 +1147,11 @@ function dropHidden() {
  * @returns {Promise<void>}
  */
 function sendFileSetting(connection, tag, cluster, fileName, dataHex) {
-	const { fullPayload: namePart } = buildFilenamePayload(fileName, {
+	const namePart = buildFilenamePayload(fileName, {
 		withLength: true,
 	});
 	return connection.send(
-		buildCommand(tag, dataHex + intToHex(cluster, 4) + namePart, 8),
+		buildCommand(tag, dataHex + intToHex(cluster, 4) + namePart),
 	);
 }
 
@@ -1320,7 +1328,6 @@ function buildSetAllLights(
 			(cluster === 0 ? "00" : "01") + // audio mode: live / file
 			byteHex(scene, "Scene") +
 			channelsHex,
-		8,
 	);
 }
 
@@ -1583,7 +1590,7 @@ function buildSetPinAndName(pin, name, wifiPassword = null) {
 		intToHex(fullName.length, 1) +
 		ascii(fullName);
 	return {
-		bytes: buildCommand(COMMANDS.SET_PIN_AND_NAME, payload, 8),
+		bytes: buildCommand(COMMANDS.SET_PIN_AND_NAME, payload),
 		name: fullName,
 	};
 }
@@ -2731,7 +2738,15 @@ class BLEManager {
 		const hex = bytesToHex(commandBytes);
 		this.log(`TX ${hex}`, LOG_CLASSES.TX);
 
-		await this.writeCharacteristic.writeValue(commandBytes);
+		// AE01 is written without response, like the phone app and the HA
+		// integration do (PROTOCOL.md); with response only if a device
+		// doesn't offer that
+		const characteristic = this.writeCharacteristic;
+		if (characteristic.properties?.writeWithoutResponse) {
+			await characteristic.writeValueWithoutResponse(commandBytes);
+		} else {
+			await characteristic.writeValueWithResponse(commandBytes);
+		}
 	}
 
 	/**
@@ -2868,7 +2883,6 @@ class RestProxy {
 		try {
 			response = await fetch(`${this.baseUrl}${path}`, options);
 		} catch (fetchError) {
-			console.error("Fetch failed:", fetchError);
 			throw unreachableError(this.baseUrl, fetchError);
 		}
 
@@ -2911,7 +2925,6 @@ class RestProxy {
 			);
 			return data.devices || [];
 		} catch (error) {
-			console.error("Scan error:", error);
 			this.log(`REST proxy scan error: ${error.message}`, LOG_CLASSES.WARNING);
 			throw error;
 		}
@@ -3765,7 +3778,7 @@ class Uploader {
 		try {
 			reply = await sendAndWait(
 				this.connection,
-				buildCommand(COMMANDS.QUERY_CAPACITY, "", 8),
+				buildCommand(COMMANDS.QUERY_CAPACITY),
 				RESPONSES.CAPACITY,
 				TIMEOUTS.ACK,
 			);
@@ -3830,7 +3843,7 @@ class Uploader {
 				if (attempt >= TRANSFER_CONFIG.MAX_ATTEMPTS) {
 					// Leave nothing open on the device
 					upload.open = false;
-					await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND, "", 8));
+					await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND));
 					throw new Error(
 						`Transfer failed after ${attempt} attempts with smaller chunks`,
 					);
@@ -3844,16 +3857,16 @@ class Uploader {
 					LOG_CLASSES.WARNING,
 				);
 				upload.open = false;
-				await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND, "", 8));
+				await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND));
 				await sleep(1000); // Give the device time to reset
 				this.checkTransferGoing();
 			}
 
 			// === Phase 4: Confirm Transfer (C3) ===
-			const { fullPayload: c3Payload } = buildFilenamePayload(fileName);
+			const c3Payload = buildFilenamePayload(fileName);
 			const c3Response = await sendAndWait(
 				this.connection,
-				buildCommand(COMMANDS.CONFIRM_FILE, c3Payload, 8),
+				buildCommand(COMMANDS.CONFIRM_FILE, c3Payload),
 				RESPONSES.TRANSFER_CONFIRM,
 				TIMEOUTS.ACK,
 			);
@@ -3868,7 +3881,7 @@ class Uploader {
 			// Close the upload on the device, unless Cancel already did
 			if (upload.open && !this.state.transfer.cancel) {
 				await this.connection
-					.send(buildCommand(COMMANDS.CANCEL_SEND, "", 8))
+					.send(buildCommand(COMMANDS.CANCEL_SEND))
 					.catch(() => {});
 			}
 			throw error;
@@ -3885,12 +3898,12 @@ class Uploader {
 	async sendOnce(fileBytes, fileName, chunkSize, chunkDelay, upload) {
 		const size = fileBytes.length;
 		const maxPackets = Math.ceil(size / chunkSize);
-		const { fullPayload: filenamePart } = buildFilenamePayload(fileName);
+		const filenamePart = buildFilenamePayload(fileName);
 		const c0Payload =
 			intToHex(size, 4) + intToHex(maxPackets, 2) + filenamePart;
 		const c0Response = await sendAndWait(
 			this.connection,
-			buildCommand(COMMANDS.START_SEND_DATA, c0Payload, 8),
+			buildCommand(COMMANDS.START_SEND_DATA, c0Payload),
 			RESPONSES.START_TRANSFER,
 			TIMEOUTS.ACK,
 		);
@@ -3930,9 +3943,7 @@ class Uploader {
 				// Unless the device already ended it while chunks were being sent
 				let failed = reports.takeFailedEnd();
 				if (failed === null) {
-					await this.connection.send(
-						buildCommand(COMMANDS.END_SEND_DATA, "", 8),
-					);
+					await this.connection.send(buildCommand(COMMANDS.END_SEND_DATA));
 					failed = await this.waitForEnd(reports);
 				}
 				if (failed === 0) {
@@ -4105,7 +4116,7 @@ class Uploader {
 
 		if (this.connection.isConnected()) {
 			try {
-				await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND, "", 8));
+				await this.connection.send(buildCommand(COMMANDS.CANCEL_SEND));
 			} catch (error) {
 				this.log(`Cancel command error: ${error.message}`, LOG_CLASSES.WARNING);
 			}
@@ -4180,7 +4191,7 @@ class FileManager {
 		this.state.updateFilesMetadata({ fetchTimer: timer });
 
 		try {
-			await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_LIST, "", 8));
+			await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_LIST));
 		} catch (error) {
 			this.log(
 				`Couldn't ask for the file list: ${error.message}`,
@@ -4248,10 +4259,8 @@ class FileManager {
 
 		// Send follow-up queries - order response will trigger UI update
 		try {
-			await this.connection.send(buildCommand(COMMANDS.QUERY_CAPACITY, "", 8));
-			await this.connection.send(
-				buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8),
-			);
+			await this.connection.send(buildCommand(COMMANDS.QUERY_CAPACITY));
+			await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_ORDER));
 		} catch (error) {
 			this.log(
 				`Couldn't ask for the play order: ${error.message}`,
@@ -4384,7 +4393,7 @@ class FileManager {
 		try {
 			const reply = await sendAndWait(
 				this.connection,
-				buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8),
+				buildCommand(COMMANDS.QUERY_FILE_ORDER),
 				RESPONSES.FILE_ORDER,
 				TIMEOUTS.ORDER_QUERY,
 			);
@@ -4630,7 +4639,7 @@ class FileManager {
 		);
 		const reply = await sendAndWait(
 			this.connection,
-			buildCommand(COMMANDS.DELETE_FILE, payload, 8),
+			buildCommand(COMMANDS.DELETE_FILE, payload),
 			RESPONSES.DELETE_FILE,
 			TIMEOUTS.ACK,
 		);
@@ -4723,7 +4732,7 @@ class FileManager {
 			const serial = enabledSerials[i];
 			const file = this.state.getFile(serial);
 			const fileOrder = i + 1; // 1-indexed position
-			const { fullPayload: filenamePart } = buildFilenamePayload(file.name, {
+			const filenamePart = buildFilenamePayload(file.name, {
 				withLength: true,
 			});
 
@@ -4735,7 +4744,7 @@ class FileManager {
 				filenamePart;
 
 			await this.connection.send(
-				buildCommand(COMMANDS.SET_FILE_ORDER, payload, 8),
+				buildCommand(COMMANDS.SET_FILE_ORDER, payload),
 			);
 			this.log(
 				`Set order: serial=${serial} position=${fileOrder}/${enabledCount}`,
@@ -4747,7 +4756,7 @@ class FileManager {
 
 		// Query the new order from device
 		this.log("Querying updated file order...");
-		await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_ORDER, "", 8));
+		await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_ORDER));
 	}
 }
 
@@ -5614,9 +5623,13 @@ class EditModalManager {
 		this.currentFile.scene = file.scene ?? null;
 
 		// Populate form fields
-		if ($("#edSerial")) $("#edSerial").value = file.serial;
-		if ($("#edCluster")) $("#edCluster").value = file.cluster;
-		if ($("#edName")) $("#edName").value = file.name || "";
+		const show = (selector, value) => {
+			const input = $(selector);
+			if (input) input.value = value;
+		};
+		show("#edSerial", file.serial);
+		show("#edCluster", file.cluster);
+		show("#edName", file.name || "");
 
 		// Lights from the file list, or the defaults
 		for (const ch of this.lights.channels) {
@@ -5769,9 +5782,10 @@ class TransferModalManager {
 		this.picked = null;
 		const fileInput = $("#fileInput");
 		if (fileInput) fileInput.value = "";
-		if ($("#progText")) $("#progText").textContent = "0 / 0";
-		if ($("#progPct")) $("#progPct").textContent = "0%";
-		if ($("#progBar")) $("#progBar").style.width = "0%";
+		setText("#progText", "0 / 0");
+		setText("#progPct", "0%");
+		const progressBar = $("#progBar");
+		if (progressBar) progressBar.style.width = "0%";
 
 		this._fileNameUserEdited = false;
 
@@ -6366,9 +6380,8 @@ class TransferModalManager {
 			}
 
 			// Auto-fill device filename if empty
-			if (!$("#fileName")?.value) {
-				$("#fileName").value = fileName;
-			}
+			const nameInput = $("#fileName");
+			if (nameInput && !nameInput.value) nameInput.value = fileName;
 		} else {
 			// --- Local file path ---
 			const picked = this.picked;
@@ -6930,7 +6943,7 @@ class ConnectDialog {
 				COMMANDS.QUERY_LIVE_NAME,
 				COMMANDS.QUERY_VERSION,
 			]) {
-				await this.connection.send(buildCommand(tag, "", 8));
+				await this.connection.send(buildCommand(tag));
 				this.connection.pause(50);
 			}
 
@@ -7621,7 +7634,7 @@ class FileTable {
 		const playPauseByte = isPlaying ? "00" : "01";
 		await trySend(this.log, isPlaying ? "Stop" : "Play", async () => {
 			await this.connection.send(
-				buildCommand(COMMANDS.PLAY_STOP_FILE, serialHex + playPauseByte, 8),
+				buildCommand(COMMANDS.PLAY_STOP_FILE, serialHex + playPauseByte),
 			);
 			this.log(`${isPlaying ? "Stopping" : "Playing"} file #${serial}`);
 		});
@@ -7968,7 +7981,7 @@ class DevicePanel {
 				}
 				const tag = btn.getAttribute("data-q");
 				await trySend(this.log, `Query ${tag}`, () =>
-					this.connection.send(buildCommand(tag, "", 8)),
+					this.connection.send(buildCommand(tag)),
 				);
 			});
 		});
@@ -7993,7 +8006,7 @@ class DevicePanel {
 
 			const sent = await trySend(this.log, "Get All", async () => {
 				for (const tag of queries) {
-					await this.connection.send(buildCommand(tag, "", 8));
+					await this.connection.send(buildCommand(tag));
 					// Give the device a moment between queries
 					this.connection.pause(100);
 				}
@@ -8010,7 +8023,7 @@ class DevicePanel {
 			const tag = $("#tag")?.value || COMMANDS.QUERY_DEVICE_PARAMS;
 			const payload = $("#payload")?.value || "";
 			await trySend(this.log, "Raw command", async () => {
-				await this.connection.send(buildCommand(tag, payload, 8));
+				await this.connection.send(buildCommand(tag, payload));
 				this.log(
 					`Sent raw command: ${tag} with payload: ${payload || "(empty)"}`,
 				);
@@ -8106,10 +8119,8 @@ class DevicePanel {
 		this.log(`Set PIN to ${pin} with BT name "${name}"`);
 
 		// Query device params to get the updated name and PIN back from the device
-		await this.connection.send(buildCommand(COMMANDS.QUERY_LIVE_NAME, "", 8));
-		await this.connection.send(
-			buildCommand(COMMANDS.QUERY_DEVICE_PARAMS, "", 8),
-		);
+		await this.connection.send(buildCommand(COMMANDS.QUERY_LIVE_NAME));
+		await this.connection.send(buildCommand(COMMANDS.QUERY_DEVICE_PARAMS));
 	}
 
 	/**
@@ -8128,7 +8139,7 @@ class DevicePanel {
 			await trySend(this.log, "Set volume", async () => {
 				await this.connection.sendLatest(
 					"volume",
-					buildCommand(COMMANDS.SET_VOLUME, intToHex(volume, 1), 8),
+					buildCommand(COMMANDS.SET_VOLUME, intToHex(volume, 1)),
 				);
 				this.log(`Set volume to ${volume}`);
 			});
@@ -8161,7 +8172,7 @@ class DevicePanel {
 			return;
 		}
 		await trySend(this.log, `Command ${tag}`, () =>
-			this.connection.send(buildCommand(tag, payload, 8)),
+			this.connection.send(buildCommand(tag, payload)),
 		);
 	}
 
@@ -8210,17 +8221,14 @@ class DevicePanel {
 		}
 
 		// Update device info
-		if ($("#statName")) $("#statName").textContent = device.name || "—";
-		if ($("#statVersion"))
-			$("#statVersion").textContent = device.version ?? "—";
-		if ($("#statShowMode"))
-			$("#statShowMode").textContent = device.showMode ?? "—";
-		if ($("#statChannels")) {
-			$("#statChannels").textContent = device.channels.length
-				? device.channels.join(", ")
-				: "—";
-		}
-		if ($("#statBtName")) $("#statBtName").textContent = device.liveName || "—";
+		setText("#statName", device.name || "—");
+		setText("#statVersion", device.version ?? "—");
+		setText("#statShowMode", device.showMode ?? "—");
+		setText(
+			"#statChannels",
+			device.channels.length ? device.channels.join(", ") : "—",
+		);
+		setText("#statBtName", device.liveName || "—");
 
 		// Show warning if the detected firmware version hasn't been tested with this app
 		if (device.version && device.version !== this._warnedFwVersion) {
@@ -8239,12 +8247,13 @@ class DevicePanel {
 			if (volNum) volNum.value = device.volume;
 		}
 
-		if ($("#statCapacity")) {
-			$("#statCapacity").textContent =
-				device.capacityKb != null ? `${device.capacityKb} KB remaining` : "—";
-		}
+		setText(
+			"#statCapacity",
+			device.capacityKb != null ? `${device.capacityKb} KB remaining` : "—",
+		);
 
-		if ($("#statFileCount")) {
+		const fileCount = $("#statFileCount");
+		if (fileCount) {
 			const reported = device.fileCount ?? "—";
 			const received = device.filesReceived ?? "—";
 			const mismatch =
@@ -8252,44 +8261,34 @@ class DevicePanel {
 				device.filesReceived != null &&
 				device.fileCount !== device.filesReceived;
 
-			$("#statFileCount").textContent = `${received} / ${reported}`;
+			fileCount.textContent = `${received} / ${reported}`;
 
 			// Add warning styling if counts don't match
-			if (mismatch) {
-				$("#statFileCount").style.color = "var(--warn)";
-				$("#statFileCount").title =
-					"Received count differs from reported count";
-			} else {
-				$("#statFileCount").style.color = "";
-				$("#statFileCount").title = "";
-			}
+			fileCount.style.color = mismatch ? "var(--warn)" : "";
+			fileCount.title = mismatch
+				? "Received count differs from reported count"
+				: "";
 		}
 
-		if ($("#statOrder")) {
-			$("#statOrder").textContent = device.order
-				? JSON.stringify(device.order)
-				: "—";
-		}
-
-		if ($("#statPin")) {
-			$("#statPin").textContent = device.pinCode || "—";
-		}
+		setText("#statOrder", device.order ? JSON.stringify(device.order) : "—");
+		setText("#statPin", device.pinCode || "—");
 
 		// Fill the PIN and name inputs only when the device reports a new
 		// value, so other device updates don't overwrite what is being typed
-		if ($("#pinInput") && device.pinCode && device.pinCode !== this.shownPin) {
-			$("#pinInput").value = device.pinCode;
+		const pinInput = $("#pinInput");
+		if (pinInput && device.pinCode && device.pinCode !== this.shownPin) {
+			pinInput.value = device.pinCode;
 			this.shownPin = device.pinCode;
 		}
 
 		// Device name without the "(Live)" suffix
+		const nameInput = $("#deviceNameInput");
 		if (
-			$("#deviceNameInput") &&
+			nameInput &&
 			device.liveName &&
 			device.liveName !== this.shownLiveName
 		) {
-			const displayName = liveNameBase(device.liveName);
-			$("#deviceNameInput").value = displayName;
+			nameInput.value = liveNameBase(device.liveName);
 			this.shownLiveName = device.liveName;
 		}
 	}
@@ -8298,7 +8297,7 @@ class DevicePanel {
   // ============================================================
   // Main Application (app-modular.js)
   // ============================================================
-﻿/**
+/**
  * Main Application Entry Point
  * Orchestrates all modules and initializes the application
  */

@@ -9,7 +9,7 @@ import {
 	STORAGE_KEYS,
 	TRANSFER_CONFIG,
 } from "./constants.js";
-import { $, downloadBlob } from "./dom.js";
+import { $, downloadBlob, setText } from "./dom.js";
 import { ElevenLabsClient } from "./elevenlabs.js";
 import { hideModal, showModal } from "./modal-stack.js";
 import {
@@ -124,9 +124,10 @@ export class TransferModalManager {
 		this.picked = null;
 		const fileInput = $("#fileInput");
 		if (fileInput) fileInput.value = "";
-		if ($("#progText")) $("#progText").textContent = "0 / 0";
-		if ($("#progPct")) $("#progPct").textContent = "0%";
-		if ($("#progBar")) $("#progBar").style.width = "0%";
+		setText("#progText", "0 / 0");
+		setText("#progPct", "0%");
+		const progressBar = $("#progBar");
+		if (progressBar) progressBar.style.width = "0%";
 
 		this._fileNameUserEdited = false;
 
@@ -721,9 +722,8 @@ export class TransferModalManager {
 			}
 
 			// Auto-fill device filename if empty
-			if (!$("#fileName")?.value) {
-				$("#fileName").value = fileName;
-			}
+			const nameInput = $("#fileName");
+			if (nameInput && !nameInput.value) nameInput.value = fileName;
 		} else {
 			// --- Local file path ---
 			const picked = this.picked;
