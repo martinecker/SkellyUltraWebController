@@ -139,7 +139,9 @@ Use the [Skelly Ultra REST Server](https://github.com/martinecker/SkellyUltra/tr
 - `connection-manager.js`: Abstracts away direct BLE or REST server BLE proxy connections
 - `constants.js`: Commonly used constants for BLE protocol commands and responses and others
 - `edit-modal.js`: File editing interface logic
+- `eye-grid.js`: The eye icon pickers
 - `file-manager.js`: Manages the device's file list, play order, uploads and deletes
+- `light-controls.js`: The light controls and scene picker, for live mode and the edit dialog
 - `movement.js`: Movement bits and the movement icon grids
 - `protocol-parser.js`: Protocol parsing and command building
 - `rest-proxy.js`: Handles communication with the REST server used as BLE proxy

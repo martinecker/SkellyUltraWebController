@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-02T16:04:26.184685
+ * Generated: 2026-12-02T16:17:25.405633
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -15,6 +15,8 @@
  *   - js/modal-stack.js
  *   - js/device-settings.js
  *   - js/movement.js
+ *   - js/eye-grid.js
+ *   - js/light-controls.js
  *   - js/state-manager.js
  *   - js/ble-manager.js
  *   - js/rest-proxy.js
@@ -1562,6 +1564,462 @@ function bindMovementGrid(grid, onChange) {
 			onChange?.(selectedParts(grid));
 		});
 	}
+}
+
+  // ============================================================
+  // Eye Grid (js/eye-grid.js)
+  // ============================================================
+/**
+ * Eye Grid
+ * The eye icon pickers of the live card and the edit dialog: one cell per
+ * eye icon of the device type (data-eye = 1-based icon number).
+ */
+
+/**
+ * Fill an eye grid with the device type's eye icons
+ * @param {Element} grid
+ * @param {string} deviceType - DEVICE_TYPES value
+ * @param {number|null} [selected] - The eye to show selected
+ */
+function buildEyeGrid(grid, deviceType, selected = null) {
+	if (!grid) return;
+	grid.innerHTML = "";
+	const eyeCount = DEVICE_PROFILES[deviceType]?.eyeIcons.length ?? 0;
+	for (let eye = 1; eye <= eyeCount; eye++) {
+		const cell = document.createElement("div");
+		cell.className = `eye-opt${eye === selected ? " selected" : ""}`;
+		cell.dataset.eye = String(eye);
+		cell.title = eyeIconLabel(deviceType, eye);
+
+		const img = document.createElement("img");
+		img.className = "eye-thumb";
+		img.src = getEyeIconPath(deviceType, eye);
+		img.alt = cell.title;
+
+		cell.appendChild(img);
+		grid.appendChild(cell);
+	}
+}
+
+/**
+ * Show one eye of a grid as selected
+ * @param {Element} grid
+ * @param {number} eye - 1-based icon number
+ */
+function selectEye(grid, eye) {
+	for (const cell of grid?.querySelectorAll(".eye-opt") ?? []) {
+		cell.classList.toggle("selected", cell.dataset.eye === String(eye));
+	}
+}
+
+  // ============================================================
+  // Light Controls (js/light-controls.js)
+  // ============================================================
+/**
+ * Light Controls
+ * One set of light controls (a group per light of the device profile:
+ * brightness, color, color cycle, effect mode and speed) with the scene
+ * picker that goes with them. The live controls send each change at once
+ * (`onChange` callbacks); the edit dialog only collects them for Apply All.
+ */
+
+/** A light's settings when nothing else is known: static, red */
+const RED_LIGHT = {
+	brightness: 200,
+	effectMode: 1,
+	effectSpeed: 0,
+	r: 255,
+	g: 0,
+	b: 0,
+	colorCycle: 0,
+};
+
+const CYCLE_TITLE = "Cycle all colors";
+const SCENE_COLORS_TITLE = "The light scene plays its own colors";
+
+class LightControls {
+	/**
+	 * @param {Object} options
+	 * @param {string} options.prefix - Id prefix of the controls, e.g. "light"
+	 *   gives #light0Brightness
+	 * @param {string} options.container - Selector of the element they go in
+	 * @param {string} options.scenePrefix - Id prefix of the scene picker:
+	 *   "live" for #liveScene, #liveSceneRow and #liveSceneHint
+	 * @param {boolean} [options.compact] - The live card's compact layout
+	 * @param {(channel: number) => Object} [options.defaultLight] - A light's
+	 *   settings before anything is shown, and for an empty box without a
+	 *   slider or a valid color picker to go by
+	 * @param {Object} [options.onChange] - Called after the user changes a
+	 *   light, with ({channel, label}, ...): brightness(light, value),
+	 *   speed(light, uiSpeed), color(light) (a color typed or picked), mode(light,
+	 *   mode) and cycle(light) (the cycle button; it sets the cycle itself).
+	 *   Without it, the controls only keep their fields in step.
+	 */
+	constructor({
+		prefix,
+		container,
+		scenePrefix,
+		compact = false,
+		defaultLight = () => RED_LIGHT,
+		onChange = {},
+	}) {
+		this.prefix = prefix;
+		this.container = container;
+		this.scenePrefix = scenePrefix;
+		this.compact = compact;
+		this.defaultLight = defaultLight;
+		this.onChange = onChange;
+		this.channels = [];
+		// Custom colors kept while a scene preset shows its own (showSceneColors)
+		this.customColors = null;
+	}
+
+	/** One control of a light, e.g. el(0, "Brightness") */
+	el(channel, field) {
+		return $(`#${this.prefix}${channel}${field}`);
+	}
+
+	/**
+	 * Build the controls, one group per light of the profile (in the order
+	 * displayedLights gives), and bind them.
+	 * @param {Object} profile - DEVICE_PROFILES entry
+	 */
+	build(profile) {
+		this.channels = profile.lights.map((light) => light.channel);
+		const container = $(this.container);
+		if (!container) return;
+		const modeOptions = profile.lightModes
+			.map(
+				(label, i) => `<option value="${i + 1}">${escapeHtml(label)}</option>`,
+			)
+			.join("");
+		const lights = displayedLights(profile);
+		const html = this.compact ? compactGroupHtml : dialogGroupHtml;
+		container.innerHTML = lights
+			.map(({ label, channel }) =>
+				html({
+					id: (field) => `${this.prefix}${channel}${field}`,
+					label: escapeHtml(label),
+					light: this.defaultLight(channel),
+					modeOptions,
+				}),
+			)
+			.join("");
+		for (const light of lights) this.bind(light);
+	}
+
+	/**
+	 * Keep one light group's sliders, number boxes and color fields in step,
+	 * and report changes to onChange
+	 * @param {{channel: number, label: string}} light
+	 */
+	bind(light) {
+		const { channel } = light;
+		const el = (field) => this.el(channel, field);
+		const on = this.onChange;
+
+		// A slider and its number box follow each other (the box clamped to
+		// 0..max; nothing happens while it's empty, being retyped)
+		const pair = (field, max, changed) => {
+			const range = el(`${field}Range`);
+			const number = el(field);
+			if (!range || !number) return;
+			range.addEventListener("input", (e) => {
+				number.value = e.target.value;
+				changed?.(light, parseNumberInput(e.target.value, 0, max));
+			});
+			number.addEventListener("input", (e) => {
+				const value = parseNumberInput(e.target.value, 0, max);
+				if (value === null) return;
+				range.value = value;
+				changed?.(light, value);
+			});
+		};
+		pair("Brightness", 255, on.brightness);
+		pair("EffectSpeed", MAX_UI_EFFECT_SPEED, on.speed);
+
+		el("ColorPick")?.addEventListener("input", (e) => {
+			const hex = e.target.value;
+			el("R").value = parseInt(hex.substring(1, 3), 16);
+			el("G").value = parseInt(hex.substring(3, 5), 16);
+			el("B").value = parseInt(hex.substring(5, 7), 16);
+			on.color?.(light);
+		});
+		for (const field of ["R", "G", "B"]) {
+			el(field)?.addEventListener("input", (e) => {
+				// Nothing while the box is empty (being retyped)
+				if (parseNumberInput(e.target.value, 0, 255) === null) return;
+				const { r, g, b } = this.readColor(channel);
+				el("ColorPick").value = rgbToHex(r, g, b);
+				on.color?.(light);
+			});
+		}
+
+		el("EffectMode")?.addEventListener("change", (e) => {
+			const mode = parseInt(e.target.value, 10);
+			el("EffectSpeedBlock")?.classList.toggle("hidden", mode === 1); // Static
+			on.mode?.(light, mode);
+		});
+
+		el("ColorCycle")?.addEventListener("click", () => {
+			if (on.cycle) on.cycle(light);
+			else this.setColorCycle(channel, !this.colorCycle(channel));
+		});
+	}
+
+	/** Whether a light's color cycle is on */
+	colorCycle(channel) {
+		return this.el(channel, "ColorCycle")?.classList.contains("selected");
+	}
+
+	/** Set a light's color cycle (its button) */
+	setColorCycle(channel, on) {
+		this.el(channel, "ColorCycle")?.classList.toggle("selected", on);
+	}
+
+	/**
+	 * A number box as a whole number within 0..max. While it is empty (being
+	 * retyped) its slider counts, or `fallback` if it has none.
+	 */
+	readNumber(channel, field, max, fallback) {
+		let raw = this.el(channel, field)?.value;
+		if (raw === undefined || raw === "") {
+			raw = this.el(channel, `${field}Range`)?.value;
+		}
+		if (raw === undefined || raw === "") return fallback;
+		return Math.round(clamp(raw, 0, max));
+	}
+
+	/**
+	 * A light's color and color cycle as its controls show them. A color box
+	 * that is empty (being retyped) counts as the color picker shows it.
+	 */
+	readColor(channel) {
+		const defaults = this.defaultLight(channel);
+		const picked = this.el(channel, "ColorPick")?.value ?? "";
+		const fromPicker = (offset, fallback) =>
+			/^#[0-9a-f]{6}$/i.test(picked)
+				? parseInt(picked.slice(offset, offset + 2), 16)
+				: fallback;
+		return {
+			r: this.readNumber(channel, "R", 255, fromPicker(1, defaults.r)),
+			g: this.readNumber(channel, "G", 255, fromPicker(3, defaults.g)),
+			b: this.readNumber(channel, "B", 255, fromPicker(5, defaults.b)),
+			colorCycle: this.colorCycle(channel) ? 1 : 0,
+		};
+	}
+
+	/**
+	 * A light as its controls show it, in device units (for F1 and the
+	 * per-file setting commands)
+	 */
+	readLight(channel) {
+		const defaults = this.defaultLight(channel);
+		const uiSpeed = this.readNumber(
+			channel,
+			"EffectSpeed",
+			MAX_UI_EFFECT_SPEED,
+			0,
+		);
+		return {
+			effectMode: parseInt(this.el(channel, "EffectMode")?.value || "1", 10),
+			brightness: this.readNumber(
+				channel,
+				"Brightness",
+				255,
+				defaults.brightness,
+			),
+			...this.readColor(channel),
+			effectSpeed: uiSpeedToDevice(uiSpeed),
+		};
+	}
+
+	/** Every light in channel order from 0, as F1 takes them */
+	readLights() {
+		return this.channels.map((channel) => this.readLight(channel));
+	}
+
+	/** Color and color cycle of every light, indexed by channel */
+	readColors() {
+		const colors = [];
+		for (const ch of this.channels) colors[ch] = this.readColor(ch);
+		return colors;
+	}
+
+	/** Show colors (from readColors or sceneColors), indexed by channel */
+	showColors(colors) {
+		colors.forEach((color, ch) => {
+			if (!color) return;
+			const set = (field, value) => {
+				const input = this.el(ch, field);
+				if (input) input.value = value;
+			};
+			set("R", color.r);
+			set("G", color.g);
+			set("B", color.b);
+			set(
+				"ColorPick",
+				rgbToHex(...[color.r, color.g, color.b].map(Math.round)),
+			);
+			this.setColorCycle(ch, color.colorCycle === 1);
+		});
+	}
+
+	/**
+	 * Show a light's settings (device units) in its controls; missing ones
+	 * show as static, brightness 200, speed 0
+	 */
+	showLight(channel, light) {
+		const set = (field, value) => {
+			const input = this.el(channel, field);
+			if (input) input.value = value;
+		};
+		const effectMode = light.effectMode || 1;
+		set("Brightness", light.brightness ?? 200);
+		set("BrightnessRange", light.brightness ?? 200);
+		set("EffectMode", effectMode);
+		const uiSpeed = deviceSpeedToUI(light.effectSpeed || 0);
+		set("EffectSpeed", uiSpeed);
+		set("EffectSpeedRange", uiSpeed);
+		this.el(channel, "EffectSpeedBlock")?.classList.toggle(
+			"hidden",
+			effectMode === 1,
+		);
+		const colors = [];
+		colors[channel] = light;
+		this.showColors(colors);
+	}
+
+	/** A scene preset's colors for every light, indexed by channel */
+	sceneColors(scene) {
+		const colors = [];
+		for (const ch of this.channels) colors[ch] = sceneLightColor(scene, ch);
+		return colors;
+	}
+
+	/**
+	 * Going from `from` to scene `to`: a preset shows (and is sent with) its
+	 * own colors, as in the phone app; the custom colors are kept and come
+	 * back with Custom.
+	 */
+	showSceneColors(from, to) {
+		if (isScenePreset(to)) {
+			if (!isScenePreset(from) || !this.customColors) {
+				this.customColors = this.readColors();
+			}
+			this.showColors(this.sceneColors(to));
+		} else if (this.customColors) {
+			this.showColors(this.customColors);
+			this.customColors = null;
+		}
+	}
+
+	/**
+	 * Show the scene picker with `scene` when the firmware has scenes and the
+	 * scene is known, and gray out color and color cycle while a scene preset
+	 * plays its own colors.
+	 * @param {number|null} scene - LIGHT_SCENES value; null: unknown
+	 * @param {boolean} supported - Whether the firmware has scenes
+	 */
+	showScene(scene, supported) {
+		const shown = Number.isInteger(scene) && supported;
+		const preset = shown && isScenePreset(scene);
+		const id = (part) => `#${this.scenePrefix}Scene${part}`;
+		$(id("Row"))?.classList.toggle("hidden", !shown);
+		$(id("Hint"))?.classList.toggle("hidden", !preset);
+		const picker = $(id(""));
+		if (picker && shown) {
+			// A scene this page doesn't know (newer firmware) still shows as a number
+			if (![...picker.options].some((o) => o.value === String(scene))) {
+				picker.add(new Option(`Scene ${scene}`, String(scene)));
+			}
+			picker.value = String(scene);
+		}
+		for (const ch of this.channels) {
+			for (const field of ["ColorPick", "R", "G", "B", "ColorCycle"]) {
+				const el = this.el(ch, field);
+				if (!el) continue;
+				el.disabled = preset;
+				el.title = preset
+					? SCENE_COLORS_TITLE
+					: field === "ColorCycle"
+						? CYCLE_TITLE
+						: "";
+			}
+		}
+	}
+}
+
+/** One light group in the live card */
+function compactGroupHtml({ id, label, light, modeOptions }) {
+	const { r, g, b, brightness } = light;
+	return `
+        <div class="light-group">
+          <h3>${label}</h3>
+          <div class="compact-row">
+            <label>Brightness</label>
+            <input id="${id("BrightnessRange")}" type="range" min="0" max="255" value="${brightness}" />
+            <input id="${id("Brightness")}" type="number" min="0" max="255" value="${brightness}" />
+          </div>
+          <div class="compact-row">
+            <label>Color</label>
+            <input id="${id("ColorPick")}" type="color" value="${rgbToHex(r, g, b)}" />
+            <input id="${id("R")}" type="number" min="0" max="255" value="${r}" />
+            <input id="${id("G")}" type="number" min="0" max="255" value="${g}" />
+            <input id="${id("B")}" type="number" min="0" max="255" value="${b}" />
+          </div>
+          <div style="display:flex; align-items:center; gap:6px; margin-top:8px;">
+            <button type="button" class="iconToggle" id="${id("ColorCycle")}" title="${CYCLE_TITLE}" style="padding:4px;">
+              <img src="images/icon_light_cycle_no.png" alt="Cycle colors" style="width:28px;height:28px" />
+            </button>
+            <span class="small muted">Cycle</span>
+          </div>
+          <div class="compact-row">
+            <label>Effect</label>
+            <select id="${id("EffectMode")}" aria-label="${label} effect mode">${modeOptions}</select>
+          </div>
+          <div id="${id("EffectSpeedBlock")}" class="compact-row hidden">
+            <label>Speed</label>
+            <input id="${id("EffectSpeedRange")}" type="range" min="0" max="10" value="0" />
+            <input id="${id("EffectSpeed")}" type="number" min="0" max="10" value="0" />
+          </div>
+        </div>`;
+}
+
+/** One light group in the edit dialog */
+function dialogGroupHtml({ id, label, light, modeOptions }) {
+	const { r, g, b, brightness } = light;
+	return `
+      <div class="light-group" style="flex:1; margin-top:0">
+        <h3>${label}</h3>
+        <label>Brightness (0–255)</label>
+        <div class="row">
+          <input id="${id("BrightnessRange")}" type="range" min="0" max="255" value="${brightness}" />
+          <input id="${id("Brightness")}" type="number" min="0" max="255" value="${brightness}" />
+        </div>
+        <div class="spacer"></div>
+        <label>Color</label>
+        <div class="row">
+          <input id="${id("ColorPick")}" type="color" value="${rgbToHex(r, g, b)}" />
+          <input id="${id("R")}" type="number" min="0" max="255" value="${r}" />
+          <input id="${id("G")}" type="number" min="0" max="255" value="${g}" />
+          <input id="${id("B")}" type="number" min="0" max="255" value="${b}" />
+          <button type="button" class="iconToggle" id="${id("ColorCycle")}" title="${CYCLE_TITLE}">
+            <img src="images/icon_light_cycle_no.png" alt="Cycle colors" style="width:24px;height:24px" />
+          </button>
+        </div>
+        <div class="spacer"></div>
+        <label>Effect Mode</label>
+        <select id="${id("EffectMode")}" aria-label="${label} effect mode">${modeOptions}</select>
+        <div class="spacer"></div>
+        <div id="${id("EffectSpeedBlock")}" class="hidden">
+          <label>Effect Speed (0–10)</label>
+          <div class="row">
+            <input id="${id("EffectSpeedRange")}" type="range" min="0" max="10" value="0" />
+            <input id="${id("EffectSpeed")}" type="number" min="0" max="10" value="0" />
+          </div>
+        </div>
+      </div>`;
 }
 
   // ============================================================
@@ -4770,8 +5228,13 @@ class EditModalManager {
 			eyeIcon: 1,
 			scene: null, // LIGHT_SCENES value from the file list; null: unknown
 		};
-		// Custom colors kept while a scene preset shows its own (showSceneColors)
-		this.customColors = null;
+		// The light groups, read by Apply All
+		this.lights = new LightControls({
+			prefix: "edLight",
+			container: "#edLights",
+			scenePrefix: "ed",
+			defaultLight,
+		});
 
 		this.initializeModal();
 	}
@@ -4838,117 +5301,7 @@ class EditModalManager {
 	 * @param {Object} profile - DEVICE_PROFILES entry
 	 */
 	buildLights(profile) {
-		const container = $("#edLights");
-		if (!container) return;
-		const modeOptions = profile.lightModes
-			.map(
-				(label, i) => `<option value="${i + 1}">${escapeHtml(label)}</option>`,
-			)
-			.join("");
-		const lights = displayedLights(profile);
-		container.innerHTML = lights
-			.map(({ label, channel: ch }) => {
-				const { r, g, b } = defaultLight(ch);
-				return `
-      <div class="light-group" style="flex:1; margin-top:0">
-        <h3>${escapeHtml(label)}</h3>
-        <label>Brightness (0–255)</label>
-        <div class="row">
-          <input id="edLight${ch}BrightnessRange" type="range" min="0" max="255" value="200" />
-          <input id="edLight${ch}Brightness" type="number" min="0" max="255" value="200" />
-        </div>
-        <div class="spacer"></div>
-        <label>Color</label>
-        <div class="row">
-          <input id="edLight${ch}ColorPick" type="color" value="${rgbToHex(r, g, b)}" />
-          <input id="edLight${ch}R" type="number" min="0" max="255" value="${r}" />
-          <input id="edLight${ch}G" type="number" min="0" max="255" value="${g}" />
-          <input id="edLight${ch}B" type="number" min="0" max="255" value="${b}" />
-          <button type="button" class="iconToggle" id="edLight${ch}ColorCycle" title="Cycle all colors">
-            <img src="images/icon_light_cycle_no.png" alt="Cycle colors" style="width:24px;height:24px" />
-          </button>
-        </div>
-        <div class="spacer"></div>
-        <label>Effect Mode</label>
-        <select id="edLight${ch}EffectMode" aria-label="${escapeHtml(label)} effect mode">${modeOptions}</select>
-        <div class="spacer"></div>
-        <div id="edLight${ch}EffectSpeedBlock" class="hidden">
-          <label>Effect Speed (0–10)</label>
-          <div class="row">
-            <input id="edLight${ch}EffectSpeedRange" type="range" min="0" max="10" value="0" />
-            <input id="edLight${ch}EffectSpeed" type="number" min="0" max="10" value="0" />
-          </div>
-        </div>
-      </div>`;
-			})
-			.join("");
-		for (const { channel } of lights) this.bindLight(channel);
-	}
-
-	/** Keep one light group's sliders, number boxes and color fields in step */
-	bindLight(channel) {
-		const el = (field) => $(`#edLight${channel}${field}`);
-		const pair = (range, number, max) => {
-			range?.addEventListener("input", (e) => {
-				if (number) number.value = e.target.value;
-			});
-			number?.addEventListener("input", (e) => {
-				if (range) range.value = clamp(e.target.value, 0, max);
-			});
-		};
-		pair(el("BrightnessRange"), el("Brightness"), 255);
-		pair(el("EffectSpeedRange"), el("EffectSpeed"), MAX_UI_EFFECT_SPEED);
-
-		el("EffectMode")?.addEventListener("change", (e) => {
-			const mode = parseInt(e.target.value, 10);
-			el("EffectSpeedBlock")?.classList.toggle("hidden", mode === 1); // Static
-		});
-
-		for (const field of ["R", "G", "B"]) {
-			el(field)?.addEventListener("input", () => {
-				const hex = rgbToHex(
-					clamp(el("R").value, 0, 255),
-					clamp(el("G").value, 0, 255),
-					clamp(el("B").value, 0, 255),
-				);
-				if (el("ColorPick").value !== hex) el("ColorPick").value = hex;
-			});
-		}
-		el("ColorPick")?.addEventListener("input", (e) => {
-			const v = e.target.value.replace("#", "");
-			if (v.length === 6) {
-				el("R").value = parseInt(v.slice(0, 2), 16);
-				el("G").value = parseInt(v.slice(2, 4), 16);
-				el("B").value = parseInt(v.slice(4, 6), 16);
-			}
-		});
-		el("ColorCycle")?.addEventListener("click", (e) => {
-			e.currentTarget.classList.toggle("selected");
-		});
-	}
-
-	/**
-	 * Show a light's settings (from the file list, or the defaults) in its
-	 * controls.
-	 */
-	showLight(channel, light) {
-		const set = (field, value) => {
-			const input = $(`#edLight${channel}${field}`);
-			if (input) input.value = value;
-		};
-		set("Brightness", light.brightness ?? 200);
-		set("BrightnessRange", light.brightness ?? 200);
-		set("EffectMode", light.effectMode || 1);
-		const uiSpeed = deviceSpeedToUI(light.effectSpeed || 0);
-		set("EffectSpeed", uiSpeed);
-		set("EffectSpeedRange", uiSpeed);
-		$(`#edLight${channel}EffectSpeedBlock`)?.classList.toggle(
-			"hidden",
-			(light.effectMode || 1) === 1,
-		);
-		const colors = [];
-		colors[channel] = light;
-		this.showColors(colors);
+		this.lights.build(profile);
 	}
 
 	/**
@@ -4967,64 +5320,11 @@ class EditModalManager {
 		$("#edScene")?.addEventListener("change", (e) => {
 			const from = this.currentFile.scene;
 			this.currentFile.scene = parseInt(e.target.value, 10);
-			this.showSceneColors(from, this.currentFile.scene);
+			this.lights.showSceneColors(from, this.currentFile.scene);
 			this.updateSceneControls();
 		});
 
 		// Note: Individual apply buttons removed - use "Apply All Settings" button instead
-	}
-
-	/** Color and color cycle of the light controls, indexed by channel */
-	readColors() {
-		const colors = [];
-		for (const ch of this.channels) {
-			colors[ch] = {
-				r: Math.round(clamp($(`#edLight${ch}R`)?.value, 0, 255)),
-				g: Math.round(clamp($(`#edLight${ch}G`)?.value, 0, 255)),
-				b: Math.round(clamp($(`#edLight${ch}B`)?.value, 0, 255)),
-				colorCycle: $(`#edLight${ch}ColorCycle`)?.classList.contains("selected")
-					? 1
-					: 0,
-			};
-		}
-		return colors;
-	}
-
-	/** Show colors (from readColors or sceneLightColor) in the light controls */
-	showColors(colors) {
-		colors.forEach((color, ch) => {
-			if (!color) return;
-			if ($(`#edLight${ch}R`)) $(`#edLight${ch}R`).value = color.r;
-			if ($(`#edLight${ch}G`)) $(`#edLight${ch}G`).value = color.g;
-			if ($(`#edLight${ch}B`)) $(`#edLight${ch}B`).value = color.b;
-			if ($(`#edLight${ch}ColorPick`))
-				$(`#edLight${ch}ColorPick`).value = rgbToHex(
-					...[color.r, color.g, color.b].map(Math.round),
-				);
-			$(`#edLight${ch}ColorCycle`)?.classList.toggle(
-				"selected",
-				color.colorCycle === 1,
-			);
-		});
-	}
-
-	/**
-	 * Going from `from` to scene `to`: a preset shows (and Apply All sends)
-	 * its own colors, as in the phone app; the custom colors are kept and
-	 * come back with Custom.
-	 */
-	showSceneColors(from, to) {
-		if (isScenePreset(to)) {
-			if (!isScenePreset(from) || !this.customColors) {
-				this.customColors = this.readColors();
-			}
-			const colors = [];
-			for (const ch of this.channels) colors[ch] = sceneLightColor(to, ch);
-			this.showColors(colors);
-		} else if (this.customColors) {
-			this.showColors(this.customColors);
-			this.customColors = null;
-		}
 	}
 
 	/**
@@ -5033,33 +5333,10 @@ class EditModalManager {
 	 * plays its own colors (the colors are still sent and kept).
 	 */
 	updateSceneControls() {
-		const scene = this.currentFile.scene;
-		const shown =
-			Number.isInteger(scene) &&
-			supportsLightScenes(this.state.deviceType, this.state.device?.version);
-		const preset = shown && isScenePreset(scene);
-		$("#edSceneRow")?.classList.toggle("hidden", !shown);
-		$("#edSceneHint")?.classList.toggle("hidden", !preset);
-		const picker = $("#edScene");
-		if (picker && shown) {
-			// A scene this page doesn't know (newer firmware) still shows as a number
-			if (![...picker.options].some((o) => o.value === String(scene))) {
-				picker.add(new Option(`Scene ${scene}`, String(scene)));
-			}
-			picker.value = String(scene);
-		}
-		for (const ch of this.channels) {
-			for (const field of ["ColorPick", "R", "G", "B", "ColorCycle"]) {
-				const el = $(`#edLight${ch}${field}`);
-				if (!el) continue;
-				el.disabled = preset;
-				el.title = preset
-					? "The light scene plays its own colors"
-					: field === "ColorCycle"
-						? "Cycle all colors"
-						: "";
-			}
-		}
+		this.lights.showScene(
+			this.currentFile.scene,
+			supportsLightScenes(this.state.deviceType, this.state.device?.version),
+		);
 	}
 
 	/**
@@ -5077,10 +5354,7 @@ class EditModalManager {
 			if (!cell) return;
 
 			this.currentFile.eyeIcon = parseInt(cell.dataset.eye, 10);
-			this.eyeGrid.querySelectorAll(".eye-opt").forEach((el) => {
-				el.classList.remove("selected");
-			});
-			cell.classList.add("selected");
+			selectEye(this.eyeGrid, this.currentFile.eyeIcon);
 		});
 	}
 
@@ -5088,29 +5362,7 @@ class EditModalManager {
 	 * Build the eye icon grid
 	 */
 	buildEyeGrid() {
-		if (!this.eyeGrid) return;
-
-		this.eyeGrid.innerHTML = "";
-
-		// Create eye options for the active profile's eye icons
-		const eyeCount =
-			DEVICE_PROFILES[this.state.deviceType]?.eyeIcons.length ?? 0;
-		for (let imgIdx = 1; imgIdx <= eyeCount; imgIdx++) {
-			const eyeNum = imgIdx;
-			const div = document.createElement("div");
-			div.className = "eye-opt";
-			div.dataset.eye = String(eyeNum);
-			div.title = eyeIconLabel(this.state.deviceType, eyeNum);
-
-			// Create image element
-			const img = document.createElement("img");
-			img.className = "eye-thumb";
-			img.src = getEyeIconPath(this.state.deviceType, imgIdx);
-			img.alt = div.title;
-
-			div.appendChild(img);
-			this.eyeGrid.appendChild(div);
-		}
+		buildEyeGrid(this.eyeGrid, this.state.deviceType);
 	}
 
 	/**
@@ -5202,46 +5454,10 @@ class EditModalManager {
 				selectedParts($("#edMove")),
 			);
 
-			const readLight = (ch) => {
-				const prefix = `Light${ch}`;
-				const defaults = defaultLight(ch);
-				const effectMode = parseInt(
-					$(`#ed${prefix}EffectMode`)?.value || "1",
-					10,
-				);
-				return {
-					brightness: Math.round(
-						clamp(
-							$(`#ed${prefix}Brightness`)?.value || defaults.brightness,
-							0,
-							255,
-						),
-					),
-					effectMode,
-					effectSpeed: uiSpeedToDevice(
-						Math.round(
-							clamp(
-								$(`#ed${prefix}EffectSpeed`)?.value || 0,
-								0,
-								MAX_UI_EFFECT_SPEED,
-							),
-						),
-					),
-					r: Math.round(clamp($(`#ed${prefix}R`)?.value || defaults.r, 0, 255)),
-					g: Math.round(clamp($(`#ed${prefix}G`)?.value || defaults.g, 0, 255)),
-					b: Math.round(clamp($(`#ed${prefix}B`)?.value || defaults.b, 0, 255)),
-					colorCycle: $(`#ed${prefix}ColorCycle`)?.classList.contains(
-						"selected",
-					)
-						? 1
-						: 0,
-				};
-			};
-
 			// The profile's lights, in channel order from 0 (e.g. Lily has 1,
 			// Skelly has 2)
 			const profile = this.profile;
-			const lights = this.channels.map(readLight);
+			const lights = this.lights.readLights();
 
 			// On a failure the dialog stays open with its log, to try again
 			const applied = await trySend(
@@ -5304,26 +5520,21 @@ class EditModalManager {
 
 		// Lights from the file list, or the defaults
 		for (const ch of this.channels) {
-			this.showLight(ch, file.lights?.[ch] ?? defaultLight(ch));
+			this.lights.showLight(ch, file.lights?.[ch] ?? defaultLight(ch));
 		}
 
 		// Movement from the action bitfield
 		showMovement($("#edMove"), this.profile, file.action || 0);
 
 		// Update eye grid selection
-		if (this.eyeGrid) {
-			this.eyeGrid.querySelectorAll(".eye-opt").forEach((el) => {
-				const eyeNum = parseInt(el.dataset.eye, 10);
-				el.classList.toggle("selected", eyeNum === this.currentFile.eyeIcon);
-			});
-		}
+		selectEye(this.eyeGrid, this.currentFile.eyeIcon);
 
 		// A file in a preset: its colors are kept as the custom ones
-		this.customColors = null;
+		this.lights.customColors = null;
 		if (
 			supportsLightScenes(this.state.deviceType, this.state.device?.version)
 		) {
-			this.showSceneColors(null, this.currentFile.scene);
+			this.lights.showSceneColors(null, this.currentFile.scene);
 		}
 		this.updateSceneControls();
 
@@ -6746,10 +6957,14 @@ class LiveControls {
 		this.state = state;
 		this.log = log;
 		this.selectedEye = 1;
-		// Color cycle state per channel
-		this.colorCycle = {};
-		// Custom colors kept while a scene preset shows its own (showSceneColors)
-		this.customColors = null;
+		// The light groups: each change goes to the device at once
+		this.lights = new LightControls({
+			prefix: "light",
+			container: "#liveLights",
+			scenePrefix: "live",
+			compact: true,
+			onChange: this.lightSenders(),
+		});
 	}
 
 	/**
@@ -6767,10 +6982,10 @@ class LiveControls {
 				this.updateScenePicker();
 				return;
 			}
-			const shownColors = this.readColors();
-			const customColors = this.customColors;
+			const shownColors = this.lights.readColors();
+			const customColors = this.lights.customColors;
 			const previousScene = this.state.live.scene;
-			this.showSceneColors(previousScene, scene);
+			this.lights.showSceneColors(previousScene, scene);
 			// Set before sending so a device update meanwhile sees the new scene.
 			// No notify: that would reset the light controls to the last report.
 			this.state.live.scene = scene;
@@ -6783,8 +6998,8 @@ class LiveControls {
 					LOG_CLASSES.WARNING,
 				);
 				this.state.live.scene = previousScene;
-				this.showColors(shownColors);
-				this.customColors = customColors;
+				this.lights.showColors(shownColors);
+				this.lights.customColors = customColors;
 				this.updateScenePicker();
 			}
 		});
@@ -6797,10 +7012,7 @@ class LiveControls {
 				if (!cell) return;
 
 				this.selectedEye = parseInt(cell.dataset.eye, 10);
-				apEyeGrid.querySelectorAll(".eye-opt").forEach((el) => {
-					el.classList.remove("selected");
-				});
-				cell.classList.add("selected");
+				selectEye(apEyeGrid, this.selectedEye);
 
 				// Send command immediately if connected
 				if (!this.connection.isConnected()) {
@@ -6825,114 +7037,32 @@ class LiveControls {
 		);
 	}
 
-	/** Light channel numbers of the active profile */
-	get channels() {
-		return this.profile.lights.map((light) => light.channel);
-	}
-
 	/**
-	 * Build the live light controls, one group per light of the profile
-	 * (head light above torso light, as before), and bind them.
+	 * Build the live light controls, one group per light of the profile,
+	 * showing what the device last reported, if anything
 	 * @param {Object} profile - DEVICE_PROFILES entry
 	 */
 	buildLights(profile) {
-		const container = $("#liveLights");
-		if (!container) return;
-		this.colorCycle = {};
-		const modeOptions = profile.lightModes
-			.map(
-				(label, i) => `<option value="${i + 1}">${escapeHtml(label)}</option>`,
-			)
-			.join("");
-		const lights = displayedLights(profile).map(({ label, channel }) => ({
-			label,
-			ch: channel,
-		}));
-		container.innerHTML = lights
-			.map(
-				({ label, ch }) => `
-        <div class="light-group">
-          <h3>${escapeHtml(label)}</h3>
-          <div class="compact-row">
-            <label>Brightness</label>
-            <input id="light${ch}BrightnessRange" type="range" min="0" max="255" value="200" />
-            <input id="light${ch}Brightness" type="number" min="0" max="255" value="200" />
-          </div>
-          <div class="compact-row">
-            <label>Color</label>
-            <input id="light${ch}ColorPick" type="color" value="#ff0000" />
-            <input id="light${ch}R" type="number" min="0" max="255" value="255" />
-            <input id="light${ch}G" type="number" min="0" max="255" value="0" />
-            <input id="light${ch}B" type="number" min="0" max="255" value="0" />
-          </div>
-          <div style="display:flex; align-items:center; gap:6px; margin-top:8px;">
-            <button type="button" class="iconToggle" id="btnLight${ch}ColorCycle" title="Cycle all colors" style="padding:4px;">
-              <img src="images/icon_light_cycle_no.png" alt="Cycle colors" style="width:28px;height:28px" />
-            </button>
-            <span class="small muted">Cycle</span>
-          </div>
-          <div class="compact-row">
-            <label>Effect</label>
-            <select id="light${ch}EffectMode" aria-label="${escapeHtml(label)} effect mode">${modeOptions}</select>
-          </div>
-          <div id="light${ch}EffectSpeedBlock" class="compact-row hidden">
-            <label>Speed</label>
-            <input id="light${ch}EffectSpeedRange" type="range" min="0" max="10" value="0" />
-            <input id="light${ch}EffectSpeed" type="number" min="0" max="10" value="0" />
-          </div>
-        </div>`,
-			)
-			.join("");
-		for (const { label, ch } of lights) this.bindLight(ch, label);
-		// Show what the device last reported, if anything
-		for (const { ch } of lights) {
+		this.lights.build(profile);
+		for (const ch of this.lights.channels) {
 			const reported = this.state.live.lights?.[ch];
-			if (reported) this.showLight(ch, reported);
+			if (reported) this.lights.showLight(ch, reported);
 		}
 	}
 
 	/**
-	 * Bind one live light group's controls: each change goes to the device
-	 * at once (cluster 0, no file name = live).
-	 * @param {number} channel - Light channel
-	 * @param {string} label - Light name for the log
+	 * What a live light change sends (cluster 0, no file name = live). While
+	 * a scene preset is on, brightness, effect and speed go as F1 instead.
 	 */
-	bindLight(channel, label) {
-		const el = (field) => $(`#light${channel}${field}`);
+	lightSenders() {
 		const canSend = () =>
 			this.connection.isConnected() && !this.sendLightsInScene();
-
-		const sendBrightness = (brightness) =>
-			trySend(this.log, `Set ${label} brightness`, async () => {
-				if (!canSend()) return;
-				await sendSetLightBrightness(
-					this.latest(`brightness:${channel}`),
-					0,
-					"",
-					channel,
-					brightness,
-				);
-				this.log(`Set ${label} brightness to ${brightness}`);
-			});
-		const sendSpeed = (uiSpeed) =>
-			trySend(this.log, `Set ${label} speed`, async () => {
-				if (!canSend()) return;
-				const deviceSpeed = uiSpeedToDevice(uiSpeed);
-				await sendSetLightSpeed(
-					this.latest(`speed:${channel}`),
-					0,
-					"",
-					channel,
-					deviceSpeed,
-				);
-				this.log(`Set ${label} speed to ${uiSpeed} (device: ${deviceSpeed})`);
-			});
 		// A color the user sets turns color cycle off; the cycle button doesn't
-		const sendColor = (stopCycle) =>
+		const sendColor = ({ channel, label }, stopCycle) =>
 			trySend(this.log, `Set ${label} color`, async () => {
 				if (!this.connection.isConnected()) return;
-				if (stopCycle) this.setColorCycle(channel, false);
-				const { r, g, b, colorCycle } = this.readColor(channel);
+				if (stopCycle) this.lights.setColorCycle(channel, false);
+				const { r, g, b, colorCycle } = this.lights.readColor(channel);
 				await sendSetLightRgb(
 					this.latest(`color:${channel}`),
 					0,
@@ -6947,75 +7077,51 @@ class LiveControls {
 					`Set ${label} color to RGB(${r}, ${g}, ${b}) with cycle ${colorCycle ? "ON" : "OFF"}`,
 				);
 			});
-
-		this.bindRangeAndNumber(
-			el("BrightnessRange"),
-			el("Brightness"),
-			255,
-			sendBrightness,
-		);
-		this.bindRangeAndNumber(
-			el("EffectSpeedRange"),
-			el("EffectSpeed"),
-			MAX_UI_EFFECT_SPEED,
-			sendSpeed,
-		);
-
-		el("ColorPick")?.addEventListener("input", (e) => {
-			const hex = e.target.value;
-			el("R").value = parseInt(hex.substring(1, 3), 16);
-			el("G").value = parseInt(hex.substring(3, 5), 16);
-			el("B").value = parseInt(hex.substring(5, 7), 16);
-			sendColor(true);
-		});
-		for (const field of ["R", "G", "B"]) {
-			el(field)?.addEventListener("input", (e) => {
-				// Nothing to send while the box is empty (being retyped)
-				if (parseNumberInput(e.target.value, 0, 255) === null) return;
-				const { r, g, b } = this.readColor(channel);
-				el("ColorPick").value = rgbToHex(r, g, b);
-				sendColor(true);
-			});
-		}
-
-		el("EffectMode")?.addEventListener("change", async () => {
-			const mode = parseInt(el("EffectMode").value, 10);
-			el("EffectSpeedBlock")?.classList.toggle("hidden", mode === 1); // Static
-			if (!canSend()) return;
-			await trySend(this.log, `Set ${label} mode`, async () => {
-				await sendSetLightMode(this.connection, 0, "", channel, mode);
-				const modeLabel = this.profile.lightModes[mode - 1];
-				this.log(`Set ${label} mode to ${mode} (${modeLabel ?? "?"})`);
-			});
-		});
-
-		$(`#btnLight${channel}ColorCycle`)?.addEventListener("click", async () => {
-			if (!this.connection.isConnected()) {
-				this.log("Not connected", LOG_CLASSES.WARNING);
-				return;
-			}
-			this.setColorCycle(channel, !this.colorCycle[channel]);
-			await sendColor(false);
-		});
-	}
-
-	/**
-	 * A slider and its number box: each follows the other, and every change
-	 * is sent (the number box clamped to 0..max; nothing while it's empty).
-	 */
-	bindRangeAndNumber(range, number, max, send) {
-		if (!range || !number) return;
-		range.addEventListener("input", (e) => {
-			number.value = e.target.value;
-			send(parseNumberInput(e.target.value, 0, max));
-		});
-		number.addEventListener("input", (e) => {
-			// Nothing to send while the box is empty (being retyped)
-			const value = parseNumberInput(e.target.value, 0, max);
-			if (value === null) return;
-			range.value = value;
-			send(value);
-		});
+		return {
+			brightness: ({ channel, label }, brightness) =>
+				trySend(this.log, `Set ${label} brightness`, async () => {
+					if (!canSend()) return;
+					await sendSetLightBrightness(
+						this.latest(`brightness:${channel}`),
+						0,
+						"",
+						channel,
+						brightness,
+					);
+					this.log(`Set ${label} brightness to ${brightness}`);
+				}),
+			speed: ({ channel, label }, uiSpeed) =>
+				trySend(this.log, `Set ${label} speed`, async () => {
+					if (!canSend()) return;
+					const deviceSpeed = uiSpeedToDevice(uiSpeed);
+					await sendSetLightSpeed(
+						this.latest(`speed:${channel}`),
+						0,
+						"",
+						channel,
+						deviceSpeed,
+					);
+					this.log(`Set ${label} speed to ${uiSpeed} (device: ${deviceSpeed})`);
+				}),
+			color: (light) => sendColor(light, true),
+			mode: async ({ channel, label }, mode) => {
+				if (!canSend()) return;
+				await trySend(this.log, `Set ${label} mode`, async () => {
+					await sendSetLightMode(this.connection, 0, "", channel, mode);
+					const modeLabel = this.profile.lightModes[mode - 1];
+					this.log(`Set ${label} mode to ${mode} (${modeLabel ?? "?"})`);
+				});
+			},
+			cycle: async (light) => {
+				if (!this.connection.isConnected()) {
+					this.log("Not connected", LOG_CLASSES.WARNING);
+					return;
+				}
+				const { channel } = light;
+				this.lights.setColorCycle(channel, !this.lights.colorCycle(channel));
+				await sendColor(light, false);
+			},
+		};
 	}
 
 	/**
@@ -7029,108 +7135,6 @@ class LiveControls {
 		return { send: (bytes) => this.connection.sendLatest(key, bytes) };
 	}
 
-	/** Set a live light's color cycle flag and its button */
-	setColorCycle(channel, on) {
-		this.colorCycle[channel] = on;
-		$(`#btnLight${channel}ColorCycle`)?.classList.toggle("selected", on);
-	}
-
-	/** A live light's color and color cycle as its controls show them */
-	readColor(channel) {
-		const value = (field) =>
-			Math.round(clamp($(`#light${channel}${field}`)?.value, 0, 255));
-		return {
-			r: value("R"),
-			g: value("G"),
-			b: value("B"),
-			colorCycle: this.colorCycle[channel] ? 1 : 0,
-		};
-	}
-
-	/**
-	 * A live light channel as its controls show it, in device units for F1.
-	 * @param {number} channel - Light channel
-	 */
-	readLight(channel) {
-		const value = (field, max) =>
-			Math.round(clamp($(`#light${channel}${field}`)?.value, 0, max));
-		return {
-			effectMode: parseInt($(`#light${channel}EffectMode`)?.value || "1", 10),
-			brightness: value("Brightness", 255),
-			...this.readColor(channel),
-			effectSpeed: uiSpeedToDevice(value("EffectSpeed", MAX_UI_EFFECT_SPEED)),
-		};
-	}
-
-	/** Color and color cycle of the live lights, indexed by channel */
-	readColors() {
-		const colors = [];
-		for (const ch of this.channels) colors[ch] = this.readColor(ch);
-		return colors;
-	}
-
-	/** Show colors (from readColors or sceneLightColor) in the live controls */
-	showColors(colors) {
-		colors.forEach((color, ch) => {
-			if (!color) return;
-			if ($(`#light${ch}R`)) $(`#light${ch}R`).value = color.r;
-			if ($(`#light${ch}G`)) $(`#light${ch}G`).value = color.g;
-			if ($(`#light${ch}B`)) $(`#light${ch}B`).value = color.b;
-			if ($(`#light${ch}ColorPick`))
-				$(`#light${ch}ColorPick`).value = rgbToHex(color.r, color.g, color.b);
-			this.setColorCycle(ch, color.colorCycle === 1);
-		});
-	}
-
-	/**
-	 * Show a live light the device reported (BBE1) in its controls.
-	 * @param {number} channel - Light channel
-	 * @param {Object} light - Parsed light (device units)
-	 */
-	showLight(channel, light) {
-		const set = (field, value) => {
-			const input = $(`#light${channel}${field}`);
-			if (input) input.value = value;
-		};
-		set("Brightness", light.brightness);
-		set("BrightnessRange", light.brightness);
-		const colors = [];
-		colors[channel] = light;
-		this.showColors(colors);
-		set("EffectMode", light.effectMode);
-		$(`#light${channel}EffectSpeedBlock`)?.classList.toggle(
-			"hidden",
-			light.effectMode === 1,
-		);
-		const uiSpeed = deviceSpeedToUI(light.effectSpeed);
-		set("EffectSpeed", uiSpeed);
-		set("EffectSpeedRange", uiSpeed);
-	}
-
-	/**
-	 * Going from `from` to scene `to`: a preset shows (and F1 sends) its own
-	 * colors, as in the phone app; the custom colors are kept here and come
-	 * back with Custom.
-	 */
-	showSceneColors(from, to) {
-		if (isScenePreset(to)) {
-			if (!isScenePreset(from) || !this.customColors) {
-				this.customColors = this.readColors();
-			}
-			this.showColors(this.sceneColors(to));
-		} else if (this.customColors) {
-			this.showColors(this.customColors);
-			this.customColors = null;
-		}
-	}
-
-	/** A scene preset's colors for the live lights, indexed by channel */
-	sceneColors(scene) {
-		const colors = [];
-		for (const ch of this.channels) colors[ch] = sceneLightColor(scene, ch);
-		return colors;
-	}
-
 	/**
 	 * A preset the device reported (BBE1): keep what the controls show as
 	 * the custom colors (unless already kept) and show the scene's colors.
@@ -7142,10 +7146,12 @@ class LiveControls {
 			isScenePreset(scene) &&
 			supportsLightScenes(this.state.deviceType, this.state.device?.version)
 		) {
-			if (!this.customColors) this.customColors = this.readColors();
-			this.showColors(this.sceneColors(scene));
+			if (!this.lights.customColors) {
+				this.lights.customColors = this.lights.readColors();
+			}
+			this.lights.showColors(this.lights.sceneColors(scene));
 		} else if (Number.isInteger(scene)) {
-			this.customColors = null; // Custom: the controls show its colors
+			this.lights.customColors = null; // Custom: the controls show its colors
 		}
 	}
 
@@ -7154,8 +7160,7 @@ class LiveControls {
 	 * @param {number} scene - LIGHT_SCENES value
 	 */
 	async sendLights(scene) {
-		// F1 takes the lights in channel order from 0
-		const lights = this.channels.map((ch) => this.readLight(ch));
+		const lights = this.lights.readLights();
 		await this.connection.sendLatest(
 			"lights",
 			buildSetAllLights(lights, 0, scene),
@@ -7196,39 +7201,10 @@ class LiveControls {
 	 * preset plays its own colors.
 	 */
 	updateScenePicker() {
-		const scene = this.state.live.scene;
-		const shown =
-			Number.isInteger(scene) &&
-			supportsLightScenes(this.state.deviceType, this.state.device?.version);
-		const preset = shown && isScenePreset(scene);
-		$("#liveSceneRow")?.classList.toggle("hidden", !shown);
-		$("#liveSceneHint")?.classList.toggle("hidden", !preset);
-		const picker = $("#liveScene");
-		if (picker && shown) {
-			// A scene this page doesn't know (newer firmware) still shows as a number
-			if (![...picker.options].some((o) => o.value === String(scene))) {
-				picker.add(new Option(`Scene ${scene}`, String(scene)));
-			}
-			picker.value = String(scene);
-		}
-		for (const ch of this.channels) {
-			for (const id of [
-				`light${ch}ColorPick`,
-				`light${ch}R`,
-				`light${ch}G`,
-				`light${ch}B`,
-				`btnLight${ch}ColorCycle`,
-			]) {
-				const el = $(`#${id}`);
-				if (!el) continue;
-				el.disabled = preset;
-				el.title = preset
-					? "The light scene plays its own colors"
-					: id.startsWith("btn")
-						? "Cycle all colors"
-						: "";
-			}
-		}
+		this.lights.showScene(
+			this.state.live.scene,
+			supportsLightScenes(this.state.deviceType, this.state.device?.version),
+		);
 	}
 
 	/**
@@ -7254,30 +7230,7 @@ class LiveControls {
 	 * Build the live eye grid for the active profile
 	 */
 	buildEyeGrid() {
-		const grid = $("#apEyeGrid");
-		if (!grid) return;
-
-		grid.innerHTML = "";
-
-		// Create eye options for the active profile's eye icons
-		const eyeCount =
-			DEVICE_PROFILES[this.state.deviceType]?.eyeIcons.length ?? 0;
-		for (let imgIdx = 1; imgIdx <= eyeCount; imgIdx++) {
-			const eyeNum = imgIdx;
-			const div = document.createElement("div");
-			div.className = `eye-opt${eyeNum === this.selectedEye ? " selected" : ""}`;
-			div.dataset.eye = String(eyeNum);
-			div.title = eyeIconLabel(this.state.deviceType, eyeNum);
-
-			// Create image element
-			const img = document.createElement("img");
-			img.className = "eye-thumb";
-			img.src = getEyeIconPath(this.state.deviceType, imgIdx);
-			img.alt = div.title;
-
-			div.appendChild(img);
-			grid.appendChild(div);
-		}
+		buildEyeGrid($("#apEyeGrid"), this.state.deviceType, this.selectedEye);
 	}
 
 	/**
@@ -7291,25 +7244,16 @@ class LiveControls {
 			if (!Number.isNaN(bits)) showMovement($("#liveMove"), this.profile, bits);
 		}
 
-		// Update eye icon selection
+		// Eye icon selection
 		if (live.eyeIcon != null) {
 			this.selectedEye = live.eyeIcon;
-			const apEyeGrid = $("#apEyeGrid");
-			if (apEyeGrid) {
-				// Clear all selections
-				apEyeGrid.querySelectorAll(".eye-opt").forEach((el) => {
-					el.classList.remove("selected");
-				});
-				// Select the current eye
-				const eyeOpt = apEyeGrid.querySelector(`[data-eye="${live.eyeIcon}"]`);
-				if (eyeOpt) eyeOpt.classList.add("selected");
-			}
+			selectEye($("#apEyeGrid"), live.eyeIcon);
 		}
 
 		// Light settings, for the profile's lights
 		if (Array.isArray(live.lights)) {
-			for (const ch of this.channels) {
-				if (live.lights[ch]) this.showLight(ch, live.lights[ch]);
+			for (const ch of this.lights.channels) {
+				if (live.lights[ch]) this.lights.showLight(ch, live.lights[ch]);
 			}
 		}
 
@@ -7322,7 +7266,7 @@ class LiveControls {
 	 * decides whether scenes exist
 	 */
 	updateForDevice(device) {
-		if (!device.connected) this.customColors = null;
+		if (!device.connected) this.lights.customColors = null;
 		else this.showReportedSceneColors();
 		this.updateScenePicker();
 	}

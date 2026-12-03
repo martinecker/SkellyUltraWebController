@@ -30,8 +30,9 @@ This is a **vanilla JS, no-framework** web app. npm is only used for dev tools a
 
 ```
 js/constants.js → js/protocol.js → js/dom.js → js/modal-stack.js
-→ js/device-settings.js → js/movement.js → js/state-manager.js
-→ js/ble-manager.js → js/rest-proxy.js → js/connection-manager.js → js/upload.js
+→ js/device-settings.js → js/movement.js → js/eye-grid.js
+→ js/light-controls.js → js/state-manager.js → js/ble-manager.js
+→ js/rest-proxy.js → js/connection-manager.js → js/upload.js
 → js/file-manager.js → js/audio-converter.js → js/protocol-parser.js
 → js/edit-modal.js → js/transfer-modal.js
 → js/elevenlabs.js → js/connect-dialog.js → js/live-controls.js
@@ -46,6 +47,7 @@ The list lives in `bundle.py`; add a new module there. The bundle puts all modul
 
 - `ConnectDialog` (`js/connect-dialog.js`, `app.connectDialog`) — connect dialog, REST device selection, connect sequence (type detection, first queries, file list)
 - `LiveControls` (`js/live-controls.js`, `app.live`) — live movements, eye, lights and scene picker; `update(live)` shows what the device reports
+- `LightControls` (`js/light-controls.js`) — the light groups and scene picker, shared by the live card (each change sent at once) and the edit dialog (collected for Apply All); `js/eye-grid.js` and `js/movement.js` build and read the eye and movement grids for both
 - `FileTable` (`js/file-table.js`, `app.fileTable`) — files table (`render()`), play/stop, enable checkboxes, drag and drop, play countdown
 - `DevicePanel` (`js/device-panel.js`, `app.devicePanel`) — status, device info, queries, raw command, PIN/name, volume, untested firmware warning
 - `EditModalManager` (`js/edit-modal.js`) and `TransferModalManager` (`js/transfer-modal.js`) — the edit and add/replace file dialogs
