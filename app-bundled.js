@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-03T16:32:41.507574
+ * Generated: 2026-12-03T20:50:35.667405
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -27,8 +27,8 @@
  *   - js/audio-converter.js
  *   - js/protocol-parser.js
  *   - js/edit-modal.js
- *   - js/transfer-modal.js
  *   - js/elevenlabs.js
+ *   - js/transfer-modal.js
  *   - js/connect-dialog.js
  *   - js/live-controls.js
  *   - js/file-table.js
@@ -5670,6 +5670,70 @@ class EditModalManager {
 }
 
   // ============================================================
+  // ElevenLabs TTS Client (js/elevenlabs.js)
+  // ============================================================
+/**
+ * ElevenLabs TTS Client
+ * Wraps the ElevenLabs REST API for voice listing and text-to-speech synthesis
+ */
+
+const ELEVENLABS_BASE = "https://api.elevenlabs.io/v1";
+
+class ElevenLabsClient {
+	/**
+	 * Fetch available voices for the given API key
+	 * @param {string} apiKey
+	 * @returns {Promise<Array<{id: string, name: string}>>}
+	 */
+	async fetchVoices(apiKey) {
+		const response = await fetch(`${ELEVENLABS_BASE}/voices`, {
+			headers: { "xi-api-key": apiKey },
+		});
+
+		if (!response.ok) {
+			const text = await response.text().catch(() => "");
+			throw new Error(`ElevenLabs voices error ${response.status}: ${text}`);
+		}
+
+		const data = await response.json();
+		return (data.voices || [])
+			.map((v) => ({ id: v.voice_id, name: v.name }))
+			.sort((a, b) => a.name.localeCompare(b.name));
+	}
+
+	/**
+	 * Synthesize speech and return raw MP3 bytes
+	 * @param {string} apiKey
+	 * @param {string} voiceId
+	 * @param {string} modelId
+	 * @param {string} text
+	 * @returns {Promise<Uint8Array>}
+	 */
+	async synthesize(apiKey, voiceId, modelId, text) {
+		const response = await fetch(
+			`${ELEVENLABS_BASE}/text-to-speech/${encodeURIComponent(voiceId)}`,
+			{
+				method: "POST",
+				headers: {
+					"xi-api-key": apiKey,
+					"Content-Type": "application/json",
+					Accept: "audio/mpeg",
+				},
+				body: JSON.stringify({ text, model_id: modelId }),
+			},
+		);
+
+		if (!response.ok) {
+			const text = await response.text().catch(() => "");
+			throw new Error(`ElevenLabs TTS error ${response.status}: ${text}`);
+		}
+
+		const buffer = await response.arrayBuffer();
+		return new Uint8Array(buffer);
+	}
+}
+
+  // ============================================================
   // Transfer Modal Manager (js/transfer-modal.js)
   // ============================================================
 /**
@@ -6547,70 +6611,6 @@ class TransferModalManager {
 			inputEl.classList.toggle("warn-border", !!conflict);
 		}
 		return conflict;
-	}
-}
-
-  // ============================================================
-  // ElevenLabs TTS Client (js/elevenlabs.js)
-  // ============================================================
-/**
- * ElevenLabs TTS Client
- * Wraps the ElevenLabs REST API for voice listing and text-to-speech synthesis
- */
-
-const ELEVENLABS_BASE = "https://api.elevenlabs.io/v1";
-
-class ElevenLabsClient {
-	/**
-	 * Fetch available voices for the given API key
-	 * @param {string} apiKey
-	 * @returns {Promise<Array<{id: string, name: string}>>}
-	 */
-	async fetchVoices(apiKey) {
-		const response = await fetch(`${ELEVENLABS_BASE}/voices`, {
-			headers: { "xi-api-key": apiKey },
-		});
-
-		if (!response.ok) {
-			const text = await response.text().catch(() => "");
-			throw new Error(`ElevenLabs voices error ${response.status}: ${text}`);
-		}
-
-		const data = await response.json();
-		return (data.voices || [])
-			.map((v) => ({ id: v.voice_id, name: v.name }))
-			.sort((a, b) => a.name.localeCompare(b.name));
-	}
-
-	/**
-	 * Synthesize speech and return raw MP3 bytes
-	 * @param {string} apiKey
-	 * @param {string} voiceId
-	 * @param {string} modelId
-	 * @param {string} text
-	 * @returns {Promise<Uint8Array>}
-	 */
-	async synthesize(apiKey, voiceId, modelId, text) {
-		const response = await fetch(
-			`${ELEVENLABS_BASE}/text-to-speech/${encodeURIComponent(voiceId)}`,
-			{
-				method: "POST",
-				headers: {
-					"xi-api-key": apiKey,
-					"Content-Type": "application/json",
-					Accept: "audio/mpeg",
-				},
-				body: JSON.stringify({ text, model_id: modelId }),
-			},
-		);
-
-		if (!response.ok) {
-			const text = await response.text().catch(() => "");
-			throw new Error(`ElevenLabs TTS error ${response.status}: ${text}`);
-		}
-
-		const buffer = await response.arrayBuffer();
-		return new Uint8Array(buffer);
 	}
 }
 

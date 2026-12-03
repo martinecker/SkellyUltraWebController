@@ -7,7 +7,7 @@ build-bundle.bat        # Windows — runs bundle.py via python3
 python3 bundle.py       # Cross-platform
 ```
 
-The bundler concatenates all ES6 modules (in dependency order) into `app-bundled.js`, which works over `file://`. `python3 bundle.py --check` tells whether the bundle is up to date.
+The bundler concatenates `app-modular.js` and every module it imports (each after the modules it imports) into `app-bundled.js`, which works over `file://`. `python3 bundle.py --check` tells whether the bundle is up to date.
 
 ## Tests and lint
 
@@ -26,7 +26,9 @@ This is a **vanilla JS, no-framework** web app. npm is only used for dev tools a
 
 `index.html` switches between the two via the `<script>` tag at the bottom (either `type="module" src="app-modular.js"` or a plain `src="app-bundled.js"`).
 
-### Module dependency order (as bundled)
+### Module order (as bundled)
+
+`bundle.py` orders the modules by their `import` statements, so each module comes after the ones it imports; it fails on an import cycle. A new module needs a section title in `MODULE_TITLES` in `bundle.py`, and the bundle fails until it has one. Today's order:
 
 ```
 js/constants.js → js/protocol.js → js/dom.js → js/stored-settings.js
@@ -34,12 +36,12 @@ js/constants.js → js/protocol.js → js/dom.js → js/stored-settings.js
 → js/eye-grid.js → js/light-controls.js → js/state-manager.js
 → js/ble-manager.js → js/rest-proxy.js → js/connection-manager.js
 → js/upload.js → js/file-manager.js → js/audio-converter.js
-→ js/protocol-parser.js → js/edit-modal.js → js/transfer-modal.js
-→ js/elevenlabs.js → js/connect-dialog.js → js/live-controls.js
+→ js/protocol-parser.js → js/edit-modal.js → js/elevenlabs.js
+→ js/transfer-modal.js → js/connect-dialog.js → js/live-controls.js
 → js/file-table.js → js/device-panel.js → app-modular.js
 ```
 
-The list lives in `bundle.py`; add a new module there. The bundle puts all modules in one scope, so `bundle.py` (and `--check`) fails when two modules declare the same top-level name, even a private helper.
+The bundle puts all modules in one scope, so `bundle.py` (and `--check`) fails when two modules declare the same top-level name, even a private helper.
 
 ### UI modules
 

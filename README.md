@@ -150,6 +150,19 @@ Use the [Skelly Ultra REST Server](https://github.com/martinecker/SkellyUltra/tr
 - `transfer-modal.js`: File transfer and TTS interface logic
 - `upload.js`: The upload protocol, with lost-chunk handling and retries
 
+## 🧑‍💻 Development
+
+The app itself needs no build step or packages; npm only brings the dev tools. With Node.js and Python 3 installed:
+
+```sh
+npm ci              # install the dev tools (Biome)
+npm test            # run the unit tests in tests/
+npm run check       # lint and format check (Biome)
+python3 bundle.py   # rebuild app-bundled.js after changing js/ or app-modular.js
+```
+
+`index.html` loads `app-bundled.js`, so rebuild it after every source change. `python3 bundle.py --check` only says whether it is up to date. GitHub CI runs all three checks on pushes to `main` and on pull requests: Biome, the unit tests, and the bundle check.
+
 ## 🔐 Safety
 
 This tool communicates directly with your device's Bluetooth interface. While tested, there is **no guarantee** against potential device issues. Always:

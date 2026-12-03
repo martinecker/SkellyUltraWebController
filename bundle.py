@@ -4,10 +4,118 @@ Module Bundler for Skelly Ultra
 Combines all ES6 modules into a single file that works with file:// protocol
 """
 
+import posixpath
 import re
 import sys
 from datetime import datetime
 from pathlib import Path
+
+# The entry point; the bundle holds it and every module it imports, directly
+# or through other modules
+ENTRY = 'app-modular.js'
+
+# The section title of each module in the bundle. The order of the modules
+# comes from their imports (see bundle_order); this order only decides
+# between modules that don't depend on each other.
+MODULE_TITLES = {
+    'js/constants.js': 'Constants and Configuration',
+    'js/protocol.js': 'Protocol Utilities',
+    'js/dom.js': 'DOM Helpers',
+    'js/stored-settings.js': 'Stored Settings',
+    'js/modal-stack.js': 'Modal Stack',
+    'js/device-settings.js': 'Device Settings Commands',
+    'js/movement.js': 'Movement',
+    'js/eye-grid.js': 'Eye Grid',
+    'js/light-controls.js': 'Light Controls',
+    'js/state-manager.js': 'State Manager',
+    'js/ble-manager.js': 'BLE Manager',
+    'js/rest-proxy.js': 'REST Proxy Client',
+    'js/connection-manager.js': 'Connection Manager',
+    'js/upload.js': 'Upload',
+    'js/file-manager.js': 'File Manager',
+    'js/audio-converter.js': 'Audio Converter',
+    'js/protocol-parser.js': 'Protocol Parser',
+    'js/edit-modal.js': 'Edit Modal Manager',
+    'js/elevenlabs.js': 'ElevenLabs TTS Client',
+    'js/transfer-modal.js': 'Transfer Modal Manager',
+    'js/connect-dialog.js': 'Connect Dialog',
+    'js/live-controls.js': 'Live Controls',
+    'js/file-table.js': 'File Table',
+    'js/device-panel.js': 'Device Panel',
+    ENTRY: 'Main Application',
+}
+
+# The module paths of a file's import statements (multi-line ones too):
+# import { a } from "./x.js";  import "./y.js";
+IMPORT_PATH = re.compile(
+    r'^import\s+(?:[^\'"]*?\s+from\s+)?[\'"]([^\'"]+)[\'"]',
+    re.MULTILINE | re.DOTALL,
+)
+
+class BundleError(Exception):
+    """A module setup the bundle can't be built from"""
+
+def imported_modules(filepath, code):
+    """The modules a file imports, as paths like 'js/dom.js'"""
+    folder = posixpath.dirname(filepath)
+    return [
+        posixpath.normpath(posixpath.join(folder, path))
+        for path in IMPORT_PATH.findall(code)
+    ]
+
+def find_cycle(imports, placed):
+    """An import cycle among the modules not in placed, as a path that ends
+    where it starts. There is one when none of them has all its imports
+    placed: following an unplaced import from each comes back around."""
+    path = [next(f for f in imports if f not in placed)]
+    while path.count(path[-1]) < 2:
+        path.append(next(i for i in imports[path[-1]] if i not in placed))
+    return path[path.index(path[-1]):]
+
+def bundle_order(read):
+    """The modules in the order the bundle needs them: every module after
+    the ones it imports, the entry point last.
+
+    read(filepath) returns a module's code. Among modules whose imports are
+    all placed already, the one listed first in MODULE_TITLES goes next.
+    Raises BundleError for an import cycle, a missing module, or a module
+    without a title (or a title for a module nothing imports).
+    """
+    imports = {}
+    pending = [ENTRY]
+    while pending:
+        filepath = pending.pop()
+        if filepath in imports:
+            continue
+        try:
+            code = read(filepath)
+        except FileNotFoundError:
+            raise BundleError(f'{filepath} not found') from None
+        imports[filepath] = imported_modules(filepath, code)
+        pending.extend(imports[filepath])
+
+    untitled = sorted(set(imports) - set(MODULE_TITLES))
+    if untitled:
+        raise BundleError(
+            f'No title for {", ".join(untitled)}: add it to MODULE_TITLES')
+    unused = sorted(set(MODULE_TITLES) - set(imports))
+    if unused:
+        raise BundleError(
+            f'{", ".join(unused)} not imported from {ENTRY}: '
+            'remove it from MODULE_TITLES')
+
+    order = []
+    placed = set()
+    listed = list(MODULE_TITLES)
+    while len(order) < len(imports):
+        ready = [f for f in listed
+                 if f not in placed and all(i in placed for i in imports[f])]
+        if not ready:
+            cycle = find_cycle(imports, placed)
+            raise BundleError(f'Import cycle: {" -> ".join(cycle)}')
+        order.append(ready[0])
+        placed.add(ready[0])
+    return order
 
 # A top-level declaration: function, class, const, let or var at column 0
 TOP_LEVEL_NAME = re.compile(
@@ -63,43 +171,15 @@ def main():
     check_only = '--check' in sys.argv[1:]
     print('🔧 Bundling ES6 modules...')
     
-    # Define module files in dependency order
-    modules = [
-        ('js/constants.js', 'Constants and Configuration'),
-        ('js/protocol.js', 'Protocol Utilities'),
-        ('js/dom.js', 'DOM Helpers'),
-        ('js/stored-settings.js', 'Stored Settings'),
-        ('js/modal-stack.js', 'Modal Stack'),
-        ('js/device-settings.js', 'Device Settings Commands'),
-        ('js/movement.js', 'Movement'),
-        ('js/eye-grid.js', 'Eye Grid'),
-        ('js/light-controls.js', 'Light Controls'),
-        ('js/state-manager.js', 'State Manager'),
-        ('js/ble-manager.js', 'BLE Manager'),
-        ('js/rest-proxy.js', 'REST Proxy Client'),
-        ('js/connection-manager.js', 'Connection Manager'),
-        ('js/upload.js', 'Upload'),
-        ('js/file-manager.js', 'File Manager'),
-        ('js/audio-converter.js', 'Audio Converter'),
-        ('js/protocol-parser.js', 'Protocol Parser'),
-        ('js/edit-modal.js', 'Edit Modal Manager'),
-        ('js/transfer-modal.js', 'Transfer Modal Manager'),
-        ('js/elevenlabs.js', 'ElevenLabs TTS Client'),
-        ('js/connect-dialog.js', 'Connect Dialog'),
-        ('js/live-controls.js', 'Live Controls'),
-        ('js/file-table.js', 'File Table'),
-        ('js/device-panel.js', 'Device Panel'),
-        ('app-modular.js', 'Main Application'),
-    ]
+    try:
+        order = bundle_order(read_file)
+    except BundleError as e:
+        print(f'  ❌ Error: {e}')
+        return 1
+    modules = [(filepath, MODULE_TITLES[filepath]) for filepath in order]
     
     # Read each module
-    sources = []
-    for filepath, _ in modules:
-        try:
-            sources.append((filepath, read_file(filepath)))
-        except FileNotFoundError:
-            print(f'  ❌ Error: {filepath} not found!')
-            return 1
+    sources = [(filepath, read_file(filepath)) for filepath, _ in modules]
 
     # All modules share one scope in the bundle, so names must be unique
     duplicates = find_duplicate_names(sources)
@@ -169,17 +249,14 @@ def main():
     print(f'\n✅ Bundle created successfully!')
     print(f'   Output: {output_file}')
     print(f'   Size: {size_kb:.1f} KB')
-    print(f'\n📝 To use the bundled version, update index.html:')
-    print(f'   <script src="{output_file}"></script>')
-    print(f'\n   (Remove the type="module" attribute)')
     
     return 0
 
 if __name__ == '__main__':
     try:
-        exit(main())
+        sys.exit(main())
     except Exception as e:
         print(f'\n❌ Error: {e}')
         import traceback
         traceback.print_exc()
-        exit(1)
+        sys.exit(1)
