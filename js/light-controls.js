@@ -364,9 +364,9 @@ function compactGroupHtml({ id, label, light, modeOptions }) {
             <input id="${id("G")}" type="number" min="0" max="255" value="${g}" />
             <input id="${id("B")}" type="number" min="0" max="255" value="${b}" />
           </div>
-          <div style="display:flex; align-items:center; gap:6px; margin-top:8px;">
-            <button type="button" class="iconToggle" id="${id("ColorCycle")}" title="${CYCLE_TITLE}" style="padding:4px;">
-              <img src="images/icon_light_cycle_no.png" alt="Cycle colors" style="width:28px;height:28px" />
+          <div class="cycle-row">
+            <button type="button" class="iconToggle" id="${id("ColorCycle")}" title="${CYCLE_TITLE}">
+              <img class="cycle-icon" src="images/icon_light_cycle_no.png" alt="Cycle colors" />
             </button>
             <span class="small muted">Cycle</span>
           </div>
@@ -386,7 +386,7 @@ function compactGroupHtml({ id, label, light, modeOptions }) {
 function dialogGroupHtml({ id, label, light, modeOptions }) {
 	const { r, g, b, brightness } = light;
 	return `
-      <div class="light-group" style="flex:1; margin-top:0">
+      <div class="light-group dialog-group">
         <h3>${label}</h3>
         <label>Brightness (0–255)</label>
         <div class="row">
@@ -401,7 +401,7 @@ function dialogGroupHtml({ id, label, light, modeOptions }) {
           <input id="${id("G")}" type="number" min="0" max="255" value="${g}" />
           <input id="${id("B")}" type="number" min="0" max="255" value="${b}" />
           <button type="button" class="iconToggle" id="${id("ColorCycle")}" title="${CYCLE_TITLE}">
-            <img src="images/icon_light_cycle_no.png" alt="Cycle colors" style="width:24px;height:24px" />
+            <img class="cycle-icon" src="images/icon_light_cycle_no.png" alt="Cycle colors" />
           </button>
         </div>
         <div class="spacer"></div>

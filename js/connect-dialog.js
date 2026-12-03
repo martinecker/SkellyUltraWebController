@@ -220,7 +220,7 @@ export class ConnectDialog {
 				if (devices.length === 0) {
 					deviceSelectStatus.textContent = "No devices found";
 					deviceList.innerHTML =
-						'<p style="padding: 20px; text-align: center; color: #6b7280;">No devices discovered. Try rescanning or check if devices are powered on.</p>';
+						'<p class="device-list-message">No devices discovered. Try rescanning or check if devices are powered on.</p>';
 					return;
 				}
 
@@ -229,23 +229,12 @@ export class ConnectDialog {
 				// Create device list
 				devices.forEach((device) => {
 					const deviceItem = document.createElement("div");
-					deviceItem.style.cssText =
-						"padding: 12px; margin: 8px 0; background: #1f2937; border: 1px solid #374151; border-radius: 8px; cursor: pointer; transition: all 0.2s;";
+					deviceItem.className = "rest-device";
 					deviceItem.innerHTML = `
-            <div style="font-weight: 500;">${escapeHtml(device.name || "Unknown Device")}</div>
-            <div style="font-size: 11px; color: #9ca3af; margin-top: 4px;">${escapeHtml(device.address)}</div>
-            <div style="font-size: 11px; color: #6b7280;">Signal: ${device.rssi} dBm</div>
+            <div class="rest-device-name">${escapeHtml(device.name || "Unknown Device")}</div>
+            <div class="rest-device-address">${escapeHtml(device.address)}</div>
+            <div class="rest-device-signal">Signal: ${escapeHtml(String(device.rssi))} dBm</div>
           `;
-
-					deviceItem.addEventListener("mouseenter", () => {
-						deviceItem.style.background = "#374151";
-						deviceItem.style.borderColor = "#3b82f6";
-					});
-
-					deviceItem.addEventListener("mouseleave", () => {
-						deviceItem.style.background = "#1f2937";
-						deviceItem.style.borderColor = "#374151";
-					});
 
 					deviceItem.addEventListener("click", async () => {
 						hideModal(deviceSelectModal);
@@ -261,7 +250,7 @@ export class ConnectDialog {
 			} catch (error) {
 				console.error("Device scan error:", error);
 				deviceSelectStatus.textContent = "Scan failed";
-				deviceList.innerHTML = `<p style="padding: 20px; text-align: center; color: #ef4444;">${escapeHtml(error.message)}</p>`;
+				deviceList.innerHTML = `<p class="device-list-message error">${escapeHtml(error.message)}</p>`;
 			}
 		};
 

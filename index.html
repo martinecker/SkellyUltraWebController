@@ -145,6 +145,13 @@
       letter-spacing: 0.1em;
       font-weight: 600;
     }
+    /* Edit dialog: the groups share a row (LightControls dialogGroupHtml) */
+    .light-group.dialog-group { flex: 1; margin-top: 0; }
+    /* Color cycle buttons and icons (also the files table's cycle icon) */
+    .cycle-icon, .iconToggle img.cycle-icon { width: 24px; height: 24px; }
+    .cycle-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+    .cycle-row .iconToggle { padding: 4px; }
+    .cycle-row .iconToggle img.cycle-icon { width: 28px; height: 28px; }
     
     /* Side-by-side light controls */
     .lights-grid {
@@ -200,6 +207,26 @@
     .seg-btn:last-child{border-right:1px solid #d1d5db;border-top-right-radius:8px;border-bottom-right-radius:8px}
     .seg-btn.selected{border-color:#3b82f6;background:rgba(59,130,246,.12);color:#1f2937}
 
+
+    /* Files table: light dots, drag handle, drag and drop feedback */
+    .light-swatch { width:24px; height:24px; border-radius:50%; border:1px solid #444; }
+    #filesTable td.center { text-align:center; }
+    #filesTable td.handle-cell { text-align:center; padding:4px 8px; }
+    .drag-handle { cursor:move; user-select:none; font-size:18px; color:#888; }
+    #filesTable tr.dragging { opacity:.4; }
+    /* #filesTable: beats tbody tr:hover, as the inline style did */
+    #filesTable tr.touch-dragging { opacity:.6; background-color:rgba(34, 211, 238, 0.1); }
+    #filesTable tr.drop-before { border-top:2px solid #4CAF50; }
+    #filesTable tr.drop-after { border-bottom:2px solid #4CAF50; }
+
+    /* REST server device picker (ConnectDialog) */
+    .rest-device { padding:12px; margin:8px 0; background:#1f2937; border:1px solid #374151; border-radius:8px; cursor:pointer; transition:all 0.2s; }
+    .rest-device:hover { background:#374151; border-color:#3b82f6; }
+    .rest-device-name { font-weight:500; }
+    .rest-device-address { font-size:11px; color:#9ca3af; margin-top:4px; }
+    .rest-device-signal { font-size:11px; color:#6b7280; }
+    .device-list-message { padding:20px; text-align:center; color:#6b7280; }
+    .device-list-message.error { color:#ef4444; }
 
     /* Eye previews */
     .eye-thumb { width:22px; height:22px; object-fit:contain; vertical-align:middle; margin-right:6px; image-rendering: crisp-edges; }

@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-03T16:16:07.176857
+ * Generated: 2026-12-03T16:32:41.507574
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -2095,9 +2095,9 @@ function compactGroupHtml({ id, label, light, modeOptions }) {
             <input id="${id("G")}" type="number" min="0" max="255" value="${g}" />
             <input id="${id("B")}" type="number" min="0" max="255" value="${b}" />
           </div>
-          <div style="display:flex; align-items:center; gap:6px; margin-top:8px;">
-            <button type="button" class="iconToggle" id="${id("ColorCycle")}" title="${CYCLE_TITLE}" style="padding:4px;">
-              <img src="images/icon_light_cycle_no.png" alt="Cycle colors" style="width:28px;height:28px" />
+          <div class="cycle-row">
+            <button type="button" class="iconToggle" id="${id("ColorCycle")}" title="${CYCLE_TITLE}">
+              <img class="cycle-icon" src="images/icon_light_cycle_no.png" alt="Cycle colors" />
             </button>
             <span class="small muted">Cycle</span>
           </div>
@@ -2117,7 +2117,7 @@ function compactGroupHtml({ id, label, light, modeOptions }) {
 function dialogGroupHtml({ id, label, light, modeOptions }) {
 	const { r, g, b, brightness } = light;
 	return `
-      <div class="light-group" style="flex:1; margin-top:0">
+      <div class="light-group dialog-group">
         <h3>${label}</h3>
         <label>Brightness (0–255)</label>
         <div class="row">
@@ -2132,7 +2132,7 @@ function dialogGroupHtml({ id, label, light, modeOptions }) {
           <input id="${id("G")}" type="number" min="0" max="255" value="${g}" />
           <input id="${id("B")}" type="number" min="0" max="255" value="${b}" />
           <button type="button" class="iconToggle" id="${id("ColorCycle")}" title="${CYCLE_TITLE}">
-            <img src="images/icon_light_cycle_no.png" alt="Cycle colors" style="width:24px;height:24px" />
+            <img class="cycle-icon" src="images/icon_light_cycle_no.png" alt="Cycle colors" />
           </button>
         </div>
         <div class="spacer"></div>
@@ -6826,7 +6826,7 @@ class ConnectDialog {
 				if (devices.length === 0) {
 					deviceSelectStatus.textContent = "No devices found";
 					deviceList.innerHTML =
-						'<p style="padding: 20px; text-align: center; color: #6b7280;">No devices discovered. Try rescanning or check if devices are powered on.</p>';
+						'<p class="device-list-message">No devices discovered. Try rescanning or check if devices are powered on.</p>';
 					return;
 				}
 
@@ -6835,23 +6835,12 @@ class ConnectDialog {
 				// Create device list
 				devices.forEach((device) => {
 					const deviceItem = document.createElement("div");
-					deviceItem.style.cssText =
-						"padding: 12px; margin: 8px 0; background: #1f2937; border: 1px solid #374151; border-radius: 8px; cursor: pointer; transition: all 0.2s;";
+					deviceItem.className = "rest-device";
 					deviceItem.innerHTML = `
-            <div style="font-weight: 500;">${escapeHtml(device.name || "Unknown Device")}</div>
-            <div style="font-size: 11px; color: #9ca3af; margin-top: 4px;">${escapeHtml(device.address)}</div>
-            <div style="font-size: 11px; color: #6b7280;">Signal: ${device.rssi} dBm</div>
+            <div class="rest-device-name">${escapeHtml(device.name || "Unknown Device")}</div>
+            <div class="rest-device-address">${escapeHtml(device.address)}</div>
+            <div class="rest-device-signal">Signal: ${escapeHtml(String(device.rssi))} dBm</div>
           `;
-
-					deviceItem.addEventListener("mouseenter", () => {
-						deviceItem.style.background = "#374151";
-						deviceItem.style.borderColor = "#3b82f6";
-					});
-
-					deviceItem.addEventListener("mouseleave", () => {
-						deviceItem.style.background = "#1f2937";
-						deviceItem.style.borderColor = "#374151";
-					});
 
 					deviceItem.addEventListener("click", async () => {
 						hideModal(deviceSelectModal);
@@ -6867,7 +6856,7 @@ class ConnectDialog {
 			} catch (error) {
 				console.error("Device scan error:", error);
 				deviceSelectStatus.textContent = "Scan failed";
-				deviceList.innerHTML = `<p style="padding: 20px; text-align: center; color: #ef4444;">${escapeHtml(error.message)}</p>`;
+				deviceList.innerHTML = `<p class="device-list-message error">${escapeHtml(error.message)}</p>`;
 			}
 		};
 
@@ -7300,10 +7289,24 @@ class LiveControls {
  */
 function lightSwatchHtml(light) {
 	if (light.colorCycle) {
-		return '<img src="images/icon_light_cycle_no.png" alt="Cycle" title="Color cycle enabled" style="width:24px;height:24px" />';
+		return '<img class="cycle-icon" src="images/icon_light_cycle_no.png" alt="Cycle" title="Color cycle enabled" />';
 	}
 	const { r, g, b } = light;
-	return `<div style="width:24px;height:24px;border-radius:50%;background-color:rgb(${r}, ${g}, ${b});border:1px solid #444" title="RGB(${r},${g},${b})"></div>`;
+	return `<div class="light-swatch" style="background-color:rgb(${r}, ${g}, ${b})" title="RGB(${r},${g},${b})"></div>`;
+}
+
+/**
+ * Mark where a dragged row would go: a line above or below the target row
+ * @param {Element[]} rows - The draggable rows, in table order
+ * @param {Element|null} draggedRow
+ * @param {Element|null} targetRow - null: no marker
+ */
+function showDropMarker(rows, draggedRow, targetRow) {
+	const after = targetRow && rows.indexOf(draggedRow) < rows.indexOf(targetRow);
+	for (const row of rows) {
+		row.classList.toggle("drop-after", row === targetRow && after);
+		row.classList.toggle("drop-before", row === targetRow && !after);
+	}
 }
 
 /**
@@ -7454,6 +7457,8 @@ class FileTable {
 
 		const tbody = $("#filesTable tbody");
 		if (!tbody) return;
+		const draggableRows = () =>
+			Array.from(tbody.querySelectorAll("tr.draggable-row"));
 
 		// Desktop drag and drop
 		tbody.addEventListener("dragstart", (e) => {
@@ -7461,15 +7466,14 @@ class FileTable {
 			if (!row) return;
 
 			draggedRow = row;
-			row.style.opacity = "0.4";
+			row.classList.add("dragging");
 			e.dataTransfer.effectAllowed = "move";
 		});
 
 		tbody.addEventListener("dragend", (e) => {
 			const row = e.target.closest("tr.draggable-row");
-			if (row) {
-				row.style.opacity = "1";
-			}
+			row?.classList.remove("dragging");
+			showDropMarker(draggableRows(), null, null);
 			draggedRow = null;
 		});
 
@@ -7480,26 +7484,13 @@ class FileTable {
 
 			e.dataTransfer.dropEffect = "move";
 
-			// Visual feedback - add border to indicate drop position
-			const rows = Array.from(tbody.querySelectorAll("tr.draggable-row"));
-			const draggedIndex = rows.indexOf(draggedRow);
-			const targetIndex = rows.indexOf(row);
-
-			if (draggedIndex < targetIndex) {
-				row.style.borderBottom = "2px solid #4CAF50";
-				row.style.borderTop = "";
-			} else {
-				row.style.borderTop = "2px solid #4CAF50";
-				row.style.borderBottom = "";
-			}
+			// Visual feedback - a line where the row would go
+			showDropMarker(draggableRows(), draggedRow, row);
 		});
 
 		tbody.addEventListener("dragleave", (e) => {
 			const row = e.target.closest("tr.draggable-row");
-			if (row) {
-				row.style.borderTop = "";
-				row.style.borderBottom = "";
-			}
+			row?.classList.remove("drop-before", "drop-after");
 		});
 
 		tbody.addEventListener("drop", async (e) => {
@@ -7508,8 +7499,7 @@ class FileTable {
 			if (!targetRow || !draggedRow || targetRow === draggedRow) return;
 
 			// Clear visual feedback
-			targetRow.style.borderTop = "";
-			targetRow.style.borderBottom = "";
+			showDropMarker(draggableRows(), draggedRow, null);
 
 			await this.moveRow(draggedRow, targetRow);
 		});
@@ -7527,8 +7517,7 @@ class FileTable {
 				draggedRow = row;
 
 				// Create visual feedback
-				row.style.opacity = "0.6";
-				row.style.backgroundColor = "rgba(34, 211, 238, 0.1)";
+				row.classList.add("touch-dragging");
 
 				// Prevent scrolling while dragging
 				e.preventDefault();
@@ -7543,16 +7532,6 @@ class FileTable {
 
 				e.preventDefault();
 
-				// Get all draggable rows
-				const rows = Array.from(tbody.querySelectorAll("tr.draggable-row"));
-				const draggedIndex = rows.indexOf(draggedRow);
-
-				// Clear previous visual feedback
-				rows.forEach((r) => {
-					r.style.borderTop = "";
-					r.style.borderBottom = "";
-				});
-
 				// Find the row under the touch point
 				const elementAtPoint = document.elementFromPoint(
 					e.touches[0].clientX,
@@ -7560,16 +7539,12 @@ class FileTable {
 				);
 				const targetRow = elementAtPoint?.closest("tr.draggable-row");
 
-				if (targetRow && targetRow !== draggedRow) {
-					const targetIndex = rows.indexOf(targetRow);
-
-					// Show visual feedback
-					if (draggedIndex < targetIndex) {
-						targetRow.style.borderBottom = "2px solid #4CAF50";
-					} else {
-						targetRow.style.borderTop = "2px solid #4CAF50";
-					}
-				}
+				// A line where the row would go (none over the dragged row)
+				showDropMarker(
+					draggableRows(),
+					draggedRow,
+					targetRow && targetRow !== draggedRow ? targetRow : null,
+				);
 			},
 			{ passive: false },
 		);
@@ -7578,8 +7553,8 @@ class FileTable {
 			if (!draggedRow) return;
 
 			// Clear visual feedback
-			draggedRow.style.opacity = "1";
-			draggedRow.style.backgroundColor = "";
+			draggedRow.classList.remove("touch-dragging");
+			showDropMarker(draggableRows(), draggedRow, null);
 
 			// Find the row at the drop position
 			const elementAtPoint = document.elementFromPoint(
@@ -7587,13 +7562,6 @@ class FileTable {
 				e.changedTouches[0].clientY,
 			);
 			const targetRow = elementAtPoint?.closest("tr.draggable-row");
-
-			// Clear all borders
-			const rows = Array.from(tbody.querySelectorAll("tr.draggable-row"));
-			rows.forEach((r) => {
-				r.style.borderTop = "";
-				r.style.borderBottom = "";
-			});
 
 			if (targetRow && targetRow !== draggedRow) {
 				await this.moveRow(draggedRow, targetRow);
@@ -7606,15 +7574,8 @@ class FileTable {
 			if (!draggedRow) return;
 
 			// Clear visual feedback
-			draggedRow.style.opacity = "1";
-			draggedRow.style.backgroundColor = "";
-
-			// Clear all borders
-			const rows = Array.from(tbody.querySelectorAll("tr.draggable-row"));
-			rows.forEach((r) => {
-				r.style.borderTop = "";
-				r.style.borderBottom = "";
-			});
+			draggedRow.classList.remove("touch-dragging");
+			showDropMarker(draggableRows(), draggedRow, null);
 
 			draggedRow = null;
 		});
@@ -7879,14 +7840,12 @@ class FileTable {
 				tr.classList.add("draggable-row");
 			}
 
-			const dragHandle = isEnabled
-				? '<span class="drag-handle" style="cursor:move;user-select:none;font-size:18px;color:#888;">≡</span>'
-				: "";
+			const dragHandle = isEnabled ? '<span class="drag-handle">≡</span>' : "";
 
 			tr.innerHTML = `
-        <td style="text-align:center;padding:4px 8px;">${dragHandle}</td>
+        <td class="handle-cell">${dragHandle}</td>
         <td>${rowIndex}</td>
-        <td style="text-align:center"><input type="checkbox" class="file-enabled-checkbox" data-serial="${file.serial}" ${isEnabled ? "checked" : ""} /></td>
+        <td class="center"><input type="checkbox" class="file-enabled-checkbox" data-serial="${file.serial}" ${isEnabled ? "checked" : ""} /></td>
         <td>${escapeHtml(file.name || "")}</td>
         ${lightCellsHtml}
         <td>${movementIcons}</td>
