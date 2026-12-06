@@ -3,12 +3,18 @@
  * Parses incoming BLE notifications and updates application state
  */
 
-import { LOG_CLASSES, PROTOCOL_MARKERS, RESPONSES } from "./constants.js";
+import {
+	LOG_CLASSES,
+	MAX_PLAY_ORDER_LENGTH,
+	PROTOCOL_MARKERS,
+	RESPONSES,
+} from "./constants.js";
 import {
 	decodeUtf16le,
 	getAsciiFromHex,
 	hexToBytes,
 	parsePlayOrder,
+	parsePlayOrderLength,
 } from "./protocol.js";
 
 /**
@@ -209,8 +215,15 @@ export class ProtocolParser {
 	 */
 	parseOrder(hex) {
 		const orders = parsePlayOrder(hex);
-		this.state.updateDevice({ order: orders });
+		const length = parsePlayOrderLength(hex);
+		this.state.setPlayOrder(orders, length);
 		this.log(`File Order by Serial: ${JSON.stringify(orders)}`);
+		if (length > MAX_PLAY_ORDER_LENGTH) {
+			this.log(
+				`The play order has ${length} entries, but the device holds at most ${MAX_PLAY_ORDER_LENGTH}: the extra ones overwrite its live settings. Use "Trim to 10 and restore settings" in the file list.`,
+				LOG_CLASSES.WARNING,
+			);
+		}
 		this.fileManager.orderArrived();
 	}
 

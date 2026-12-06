@@ -3,7 +3,11 @@
  * Centralized application state with observer pattern for reactive updates
  */
 
-import { DEVICE_PROFILES, DEVICE_TYPES } from "./constants.js";
+import {
+	DEVICE_PROFILES,
+	DEVICE_TYPES,
+	MAX_PLAY_ORDER_LENGTH,
+} from "./constants.js";
 
 /** What is known about the device before it reports anything */
 function unknownDevice() {
@@ -19,6 +23,12 @@ function unknownDevice() {
 		fileCount: null, // Count reported by device in capacity query
 		filesReceived: null, // Count of files actually received in file list
 		order: null, // Play order: enabled file serials, first to last
+		// Entries the device reports in its play order: more than order holds
+		// when it was written longer than MAX_PLAY_ORDER_LENGTH
+		orderLength: null,
+		// A too-long play order was seen and the live settings it overwrote
+		// weren't sent again since (FileManager.fixPlayOrder)
+		orderRepairNeeded: false,
 		pinCode: null, // Device PIN
 		wifiPassword: null, // From BBE0, sent back with AAFB
 	};
@@ -165,6 +175,18 @@ export class StateManager {
 	updateDevice(updates) {
 		Object.assign(this.device, updates);
 		this.notify("device");
+	}
+
+	/**
+	 * Set the play order, as the device reported it or as it was just set.
+	 * A longer order than the device holds marks the live settings for repair.
+	 * @param {number[]} serials - Enabled file serials, first to last
+	 * @param {number} [length] - Entries the device reports (default: all)
+	 */
+	setPlayOrder(serials, length = serials.length) {
+		const updates = { order: serials, orderLength: length };
+		if (length > MAX_PLAY_ORDER_LENGTH) updates.orderRepairNeeded = true;
+		this.updateDevice(updates);
 	}
 
 	/**

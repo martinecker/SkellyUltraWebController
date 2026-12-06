@@ -218,6 +218,8 @@
     #filesTable tr.touch-dragging { opacity:.6; background-color:rgba(34, 211, 238, 0.1); }
     #filesTable tr.drop-before { border-top:2px solid #4CAF50; }
     #filesTable tr.drop-after { border-bottom:2px solid #4CAF50; }
+    /* Too-long play order (FileTable.renderOrderWarning) */
+    .order-warning { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:12px; padding:10px 12px; border:1px solid #fbbf24; border-radius:12px; color:#fbbf24; background:#2a2108; }
 
     /* REST server device picker (ConnectDialog) */
     .rest-device { padding:12px; margin:8px 0; background:#1f2937; border:1px solid #374151; border-radius:8px; cursor:pointer; transition:all 0.2s; }
@@ -921,6 +923,10 @@
         </div>
         <input id="filesFilter" placeholder="Filter by name…" style="max-width:200px" />
       </div>
+      <div id="orderTooLong" class="order-warning hidden" role="alert">
+        <span id="orderTooLongText"></span>
+        <button type="button" class="btn sm" id="btnFixOrder">Trim to 10 and restore settings</button>
+      </div>
       <div class="spacer"></div>
       <div id="filesSpinnerWrap" class="hidden" style="display:flex;align-items:center;justify-content:center;padding:48px 0;">
         <span class="spinner spinner-lg"></span>
@@ -931,7 +937,7 @@
             <tr>
               <th style="width:30px"></th>
               <th>#</th>
-              <th>Enabled</th>
+              <th>Enabled <span class="small muted" id="enabledCount"></span></th>
               <th>Name</th>
               <!-- One column per light of the device profile (applyDeviceProfile) -->
               <th id="filesMovementCol">Movement</th>

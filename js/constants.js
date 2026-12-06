@@ -434,6 +434,15 @@ export const AUDIO_CONFIG = {
 	MP3_ENCODE_BLOCK_SIZE: 1152,
 };
 
+// The most files the play order may hold. The device stores the order just
+// before its live settings, and position 11 and up is written over them: after
+// the next power-up lights, movement and the MODE button stop working
+// (PROTOCOL.md section 11). Never send a longer order.
+export const MAX_PLAY_ORDER_LENGTH = 10;
+
+// BBD1 is always 27 bytes: count, room for this many serials, padding, CRC
+export const PLAY_ORDER_REPLY_SERIALS = 11;
+
 // BLE Command Tags
 // Frames: AA <tag> <payload, padded to 8 bytes> <crc8>. Payload layouts, replies
 // and device quirks are in PROTOCOL.md in the Home Assistant integration repo:

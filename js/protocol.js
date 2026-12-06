@@ -3,7 +3,7 @@
  * Handles BLE protocol encoding/decoding, CRC calculation, and command building
  */
 
-import { PROTOCOL_MARKERS } from "./constants.js";
+import { PLAY_ORDER_REPLY_SERIALS, PROTOCOL_MARKERS } from "./constants.js";
 
 /**
  * Calculate CRC8 checksum for BLE protocol
@@ -289,18 +289,31 @@ export function uiSpeedToDevice(uiSpeed) {
 }
 
 /**
- * Read the play order from a BBD1 reply: a count, then that many serials
- * (u16). A reply cut short gives as many serials as it holds.
+ * Read the play order from a BBD1 reply: a count, then up to 11 serials (u16),
+ * padding and the CRC (always 27 bytes). With more than 11 entries only the
+ * first 11 are there; the CRC is never read as one. A reply cut short gives
+ * as many serials as it holds.
  * @param {string} hex - The reply as hex
  * @returns {number[]} Serials in play order
  */
 export function parsePlayOrder(hex) {
 	const data = hex.slice(6);
 	const count = Math.min(
-		parseInt(hex.slice(4, 6), 16) || 0,
+		parsePlayOrderLength(hex),
+		PLAY_ORDER_REPLY_SERIALS,
 		Math.floor(data.length / 4),
 	);
 	return Array.from({ length: count }, (_, i) =>
 		parseInt(data.slice(i * 4, i * 4 + 4), 16),
 	);
+}
+
+/**
+ * How many entries the play order in a BBD1 reply really has: more than
+ * parsePlayOrder gives when the order was written too long.
+ * @param {string} hex - The reply as hex
+ * @returns {number}
+ */
+export function parsePlayOrderLength(hex) {
+	return parseInt(hex.slice(4, 6), 16) || 0;
 }

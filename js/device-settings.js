@@ -317,6 +317,8 @@ function allChannelsComplete(lights) {
  *   = channel number (device supports up to 6, but most device types only
  *   use 1 or 2). Each entry: {brightness, effectMode, effectSpeed, r, g, b, colorCycle}
  * @param {Object} [options]
+ * @param {boolean} [options.withMovement] - Whether to send the movement
+ *   (default true)
  * @param {boolean} [options.hasEyeImage] - Whether to send the eye command
  * @param {number} [options.delayMs] - Pause after each command (connection.pause)
  * @param {(label: string) => void} [options.onStep] - Called after each command sends
@@ -329,7 +331,13 @@ export async function applyFileSettings(
 	cluster,
 	fileName,
 	settings,
-	{ hasEyeImage = false, delayMs = 0, onStep, scene = null } = {},
+	{
+		withMovement = true,
+		hasEyeImage = false,
+		delayMs = 0,
+		onStep,
+		scene = null,
+	} = {},
 ) {
 	const step = async (label, send) => {
 		await send();
@@ -337,9 +345,11 @@ export async function applyFileSettings(
 		if (delayMs) connection.pause(delayMs);
 	};
 
-	await step(`Movement (CA) action=${settings.action}`, () =>
-		sendSetMovementAction(connection, cluster, fileName, settings.action),
-	);
+	if (withMovement) {
+		await step(`Movement (CA) action=${settings.action}`, () =>
+			sendSetMovementAction(connection, cluster, fileName, settings.action),
+		);
+	}
 
 	if (hasEyeImage) {
 		await step(`Eye (F9) icon=${settings.eyeIcon}`, () =>

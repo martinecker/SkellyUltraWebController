@@ -9,6 +9,7 @@ import {
 	eyeIconLabel,
 	getEyeIconPath,
 	LOG_CLASSES,
+	MAX_PLAY_ORDER_LENGTH,
 	movementIconPath,
 } from "./constants.js";
 import { $, trySend } from "./dom.js";
@@ -55,6 +56,17 @@ export function setFileEnabled(order, serial, enabled) {
 	const others = order.filter((s) => s !== serial);
 	const changed = enabled ? [...others, serial] : others;
 	return changed.length > 0 ? changed : null;
+}
+
+/**
+ * Whether a file can't be enabled because the play order is full: the
+ * device holds MAX_PLAY_ORDER_LENGTH files, more overwrite its live settings
+ * @param {number[]} order - Enabled file serials, first to last
+ * @param {number} serial - The file to enable
+ * @returns {boolean}
+ */
+export function playOrderFull(order, serial) {
+	return !order.includes(serial) && order.length >= MAX_PLAY_ORDER_LENGTH;
 }
 
 /**
@@ -119,6 +131,8 @@ export class FileTable {
 		this.initializeListControls();
 		this.initializeTableHandlers();
 		this.initializeDragAndDrop();
+		// The device reports its play order (and its length) as device state
+		this.state.subscribe("device", () => this.renderOrderWarning());
 	}
 
 	/**
@@ -136,6 +150,55 @@ export class FileTable {
 		$("#btnAddFile")?.addEventListener("click", () => {
 			this.openAdd();
 		});
+
+		$("#btnFixOrder")?.addEventListener("click", async (e) => {
+			const button = e.currentTarget;
+			button.disabled = true;
+			try {
+				await trySend(this.log, "Fix play order", () =>
+					this.fileManager.fixPlayOrder(),
+				);
+			} finally {
+				button.disabled = false;
+				this.render();
+			}
+		});
+	}
+
+	/**
+	 * The device reports a longer play order than it holds: only "Fix play
+	 * order" may change it, which also sends the live settings again
+	 * @returns {boolean}
+	 */
+	orderTooLong() {
+		return (this.state.device.orderLength ?? 0) > MAX_PLAY_ORDER_LENGTH;
+	}
+
+	/**
+	 * Show the warning with the fix button while the play order is too long,
+	 * or the live settings it overwrote weren't sent again yet
+	 */
+	renderOrderWarning() {
+		const box = $("#orderTooLong");
+		if (!box) return;
+		const length = this.state.device.orderLength ?? 0;
+		const tooLong = this.orderTooLong();
+		box.classList.toggle(
+			"hidden",
+			!tooLong && !this.state.device.orderRepairNeeded,
+		);
+		const text = $("#orderTooLongText");
+		if (text) {
+			text.textContent = tooLong
+				? `This Skelly has ${length} files in its play order, but it holds at most ${MAX_PLAY_ORDER_LENGTH}. The extra entries overwrite its live settings, so its lights, movement and MODE button can stop working after a restart.`
+				: "This Skelly's play order was longer than it holds, which overwrote its live settings, and they haven't been sent again yet.";
+		}
+		const count = $("#enabledCount");
+		if (count) {
+			const enabled =
+				this.state.device.orderLength ?? (this.state.device.order ?? []).length;
+			count.textContent = `${enabled}/${MAX_PLAY_ORDER_LENGTH}`;
+		}
 	}
 
 	/**
@@ -345,6 +408,14 @@ export class FileTable {
 			return;
 		}
 
+		if (this.orderTooLong()) {
+			this.log(
+				'Too many files are enabled: use "Trim to 10 and restore settings" first',
+				LOG_CLASSES.WARNING,
+			);
+			return;
+		}
+
 		// From the whole play order, not the rows shown: the filter may hide
 		// enabled files, and they keep their places
 		const order = this.state.device.order ?? [];
@@ -356,7 +427,7 @@ export class FileTable {
 		if (enabledSerials === order) return;
 
 		// Update state and device
-		this.state.updateDevice({ order: enabledSerials });
+		this.state.setPlayOrder(enabledSerials);
 		this.state.notify("files"); // This will re-render the table with new numbers
 
 		this.log(`Reordered files: ${enabledSerials.length} files`);
@@ -373,6 +444,23 @@ export class FileTable {
 	 * @param {HTMLInputElement} checkbox - Its checkbox (checked = enable)
 	 */
 	async saveEnabledFile(serial, checkbox) {
+		const order = this.state.device.order ?? [];
+		if (this.orderTooLong()) {
+			this.log(
+				'Too many files are enabled: use "Trim to 10 and restore settings" first',
+				LOG_CLASSES.WARNING,
+			);
+			checkbox.checked = !checkbox.checked;
+			return;
+		}
+		if (checkbox.checked && playOrderFull(order, serial)) {
+			this.log(
+				`At most ${MAX_PLAY_ORDER_LENGTH} files can be enabled. Disable one first.`,
+				LOG_CLASSES.WARNING,
+			);
+			checkbox.checked = false;
+			return;
+		}
 		const enabledSerials = setFileEnabled(
 			this.state.device.order ?? [],
 			serial,
@@ -386,7 +474,7 @@ export class FileTable {
 		}
 
 		// Immediately update order in state to trigger UI resort
-		this.state.updateDevice({ order: enabledSerials });
+		this.state.setPlayOrder(enabledSerials);
 		this.state.notify("files");
 
 		this.log(`Updating file order: ${enabledSerials.length} files enabled`);
@@ -565,6 +653,14 @@ export class FileTable {
 
 			// Check if file is in the order array (enabled)
 			const isEnabled = fileOrder.indexOf(file.serial) !== -1;
+			// The play order is full, or too long to change but by the fix
+			const orderLocked = this.orderTooLong();
+			const orderFull = playOrderFull(fileOrder, file.serial);
+			const checkboxTitle = orderLocked
+				? 'Too many files are enabled: use "Trim to 10 and restore settings" first'
+				: orderFull
+					? `At most ${MAX_PLAY_ORDER_LENGTH} files can be enabled. Disable one first.`
+					: "";
 
 			// Make row draggable if enabled
 			if (isEnabled) {
@@ -578,7 +674,7 @@ export class FileTable {
 			tr.innerHTML = `
         <td class="handle-cell">${dragHandle}</td>
         <td>${rowIndex}</td>
-        <td class="center"><input type="checkbox" class="file-enabled-checkbox" data-serial="${file.serial}" ${isEnabled ? "checked" : ""} /></td>
+        <td class="center"><input type="checkbox" class="file-enabled-checkbox" data-serial="${file.serial}" ${isEnabled ? "checked" : ""} ${orderLocked || orderFull ? "disabled" : ""} title="${checkboxTitle}" /></td>
         <td>${escapeHtml(file.name || "")}</td>
         ${lightCellsHtml}
         <td>${movementIcons}</td>
@@ -594,6 +690,8 @@ export class FileTable {
 			tbody.appendChild(tr);
 			rowIndex++;
 		}
+
+		this.renderOrderWarning();
 
 		const summary = $("#filesSummary");
 		const lastRefreshEl = $("#filesLastRefresh");

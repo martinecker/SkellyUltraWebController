@@ -8,7 +8,9 @@ import {
 	APPLY_ALL_COMMAND_DELAY_MS,
 	COMMANDS,
 	DEVICE_PROFILES,
+	LIGHT_SCENES,
 	LOG_CLASSES,
+	MAX_PLAY_ORDER_LENGTH,
 	RESPONSES,
 	TIMEOUTS,
 } from "./constants.js";
@@ -18,8 +20,50 @@ import {
 	buildFilenamePayload,
 	intToHex,
 	parsePlayOrder,
+	parsePlayOrderLength,
 } from "./protocol.js";
 import { sendAndWait, Uploader } from "./upload.js";
+
+/**
+ * The live lights and eye icon with the values a too-long play order broke
+ * reset: a light with an unknown mode or a color cycle other than 0/1
+ * becomes static white at full brightness, an unknown eye icon the first.
+ * @param {Object} profile - DEVICE_PROFILES entry
+ * @param {Object} live - state.live (lights, eyeIcon)
+ * @returns {{lights: Object[], eyeIcon: number|undefined}} Only the profile's
+ *   light channels
+ */
+export function saneLiveSettings(profile, live) {
+	const modeCount = profile?.lightModes?.length || 1;
+	const lightCount = profile?.lights?.length || 1;
+	const lights = (live.lights || []).slice(0, lightCount).map((light) => {
+		const mode = light?.effectMode;
+		const broken =
+			!Number.isInteger(mode) ||
+			mode < 1 ||
+			mode > modeCount ||
+			![0, 1].includes(light.colorCycle);
+		return broken
+			? {
+					...light,
+					effectMode: 1,
+					brightness: 255,
+					r: 255,
+					g: 255,
+					b: 255,
+					colorCycle: 0,
+					effectSpeed: light?.effectSpeed ?? 0,
+				}
+			: light;
+	});
+	const eyeCount = profile?.eyeIcons?.length ?? 0;
+	const eye = live.eyeIcon;
+	const eyeIcon =
+		eyeCount && !(Number.isInteger(eye) && eye >= 1 && eye <= eyeCount)
+			? 1
+			: eye;
+	return { lights, eyeIcon };
+}
 
 /**
  * The device's files
@@ -208,6 +252,11 @@ export class FileManager {
 			const previousOrderNames = existingFile
 				? null
 				: await this.readOrderedFileNames();
+			// With the play order full the device leaves it alone for a new
+			// file too; its file count tells that from an overwrite
+			const previousFileCount = existingFile
+				? null
+				: await this.readFileCount();
 
 			await this.uploader.upload(
 				fileBytes,
@@ -238,7 +287,11 @@ export class FileManager {
 			this.refreshFileList();
 
 			if (previousOrderNames) {
-				await this.putNewFileFirst(fileName, previousOrderNames);
+				await this.putNewFileFirst(
+					fileName,
+					previousOrderNames,
+					previousFileCount,
+				);
 			}
 
 			// Verify the restored settings actually stuck, since these are
@@ -285,7 +338,10 @@ export class FileManager {
 				RESPONSES.FILE_ORDER,
 				TIMEOUTS.ORDER_QUERY,
 			);
-			this.state.updateDevice({ order: parsePlayOrder(reply) });
+			this.state.setPlayOrder(
+				parsePlayOrder(reply),
+				parsePlayOrderLength(reply),
+			);
 		} catch (error) {
 			this.log(
 				`No play order from the device (${error.message}); using the last one read.`,
@@ -352,14 +408,45 @@ export class FileManager {
 	}
 
 	/**
+	 * Ask the device how many files it has (D2)
+	 * @returns {Promise<number|null>} null if it doesn't answer
+	 */
+	async readFileCount() {
+		try {
+			const reply = await sendAndWait(
+				this.connection,
+				buildCommand(COMMANDS.QUERY_CAPACITY),
+				RESPONSES.CAPACITY,
+				TIMEOUTS.ACK,
+			);
+			const count = parseInt(reply.slice(12, 14), 16);
+			return Number.isInteger(count) ? count : null;
+		} catch (error) {
+			this.log(
+				`No file count from the device (${error.message}).`,
+				LOG_CLASSES.WARNING,
+			);
+			return null;
+		}
+	}
+
+	/**
 	 * After a new upload, make the new file first in the play order and keep
-	 * the other files in the order and enabled state they had before.
-	 * Problems are logged, not thrown, since the upload itself succeeded.
+	 * the other files in the order and enabled state they had before. With
+	 * MAX_PLAY_ORDER_LENGTH files enabled already, the last one is disabled to
+	 * make room. Problems are logged, not thrown, since the upload itself
+	 * succeeded.
 	 * @param {string} fileName - The uploaded file
 	 * @param {string[]} previousOrderNames - Enabled file names before the upload
+	 * @param {number|null} [previousFileCount] - The device's file count before
+	 *   the upload (D2), null if unknown
 	 * @returns {Promise<void>}
 	 */
-	async putNewFileFirst(fileName, previousOrderNames) {
+	async putNewFileFirst(
+		fileName,
+		previousOrderNames,
+		previousFileCount = null,
+	) {
 		if (!(await this.waitForFileListRefresh())) {
 			this.log(
 				"File list refresh didn't finish; play order left as the device set it.",
@@ -379,14 +466,33 @@ export class FileManager {
 
 		// Map the names to the serials the device uses now
 		const previous = this.serialsForNames(previousOrderNames);
-		const wanted = [...new Set([newFile.serial, ...previous])];
+		const all = [...new Set([newFile.serial, ...previous])];
+		const wanted = all.slice(0, MAX_PLAY_ORDER_LENGTH);
+		const dropped = all.slice(MAX_PLAY_ORDER_LENGTH);
 		const current = this.state.device?.order ?? [];
 		const same = (a, b) =>
 			a.length === b.length && a.every((value, i) => value === b[i]);
 
-		// Nothing to do if the order is right, or if the device didn't touch it
-		// (the file was there already, under a name the list didn't show)
-		if (same(current, wanted) || same(current, previous)) return;
+		if (same(current, wanted)) return;
+		// The device didn't touch the order. It does that for a new file when
+		// the order is full, and for an overwrite of a file the list didn't
+		// show; the file count (D2, refreshed with the list) tells them apart.
+		// Without it the file counts as new: at worst an overwrite moves first.
+		if (same(current, previous)) {
+			const fileCount = this.state.device?.fileCount;
+			const isNew =
+				!Number.isInteger(previousFileCount) ||
+				!Number.isInteger(fileCount) ||
+				fileCount > previousFileCount;
+			if (!isNew) return;
+		}
+		if (dropped.length > 0) {
+			const names = dropped.map((s) => this.state.getFile(s)?.name ?? s);
+			this.log(
+				`At most ${MAX_PLAY_ORDER_LENGTH} files can be enabled, so ${names.join(", ")} was disabled to put ${fileName} first.`,
+				LOG_CLASSES.WARNING,
+			);
+		}
 
 		this.log(
 			`Device changed the play order from ${JSON.stringify(previous)} to ${JSON.stringify(current)} on upload; setting ${JSON.stringify(wanted)}`,
@@ -565,8 +671,16 @@ export class FileManager {
 			);
 			return true;
 		}
-		const newOrder = this.serialsForNames(orderedNames);
+		let newOrder = this.serialsForNames(orderedNames);
 		if (newOrder.length === 0) return true;
+		if (newOrder.length > MAX_PLAY_ORDER_LENGTH) {
+			// Only from an order that was written too long before
+			this.log(
+				`The play order had more than ${MAX_PLAY_ORDER_LENGTH} files; keeping the first ${MAX_PLAY_ORDER_LENGTH}.`,
+				LOG_CLASSES.WARNING,
+			);
+			newOrder = newOrder.slice(0, MAX_PLAY_ORDER_LENGTH);
+		}
 		this.log(
 			`Updating play order with renumbered serials: ${JSON.stringify(newOrder)}`,
 		);
@@ -583,7 +697,9 @@ export class FileManager {
 
 	/**
 	 * Update file order on device by sending C9 commands for each enabled file
-	 * @param {Array<number>} enabledSerials - Array of serial numbers in desired order
+	 * @param {Array<number>} enabledSerials - Array of serial numbers in desired
+	 *   order: 1 to MAX_PLAY_ORDER_LENGTH. A longer order would be written
+	 *   over the device's live settings, so it throws before sending anything.
 	 */
 	async setFileOrder(enabledSerials) {
 		if (!this.connection.isConnected()) {
@@ -592,6 +708,11 @@ export class FileManager {
 		}
 
 		const enabledCount = enabledSerials.length;
+		if (enabledCount < 1 || enabledCount > MAX_PLAY_ORDER_LENGTH) {
+			throw new Error(
+				`A play order holds 1 to ${MAX_PLAY_ORDER_LENGTH} files, got ${enabledCount}`,
+			);
+		}
 		this.log(`Updating file order with ${enabledCount} enabled files...`);
 
 		// Validate all files first before sending any commands
@@ -645,5 +766,108 @@ export class FileManager {
 		// Query the new order from device
 		this.log("Querying updated file order...");
 		await this.connection.send(buildCommand(COMMANDS.QUERY_FILE_ORDER));
+
+		// The order fits now: send the live settings a too-long order
+		// overwrote, if that's still to do
+		if (this.state.device.orderRepairNeeded) {
+			this.state.setPlayOrder(enabledSerials);
+			await this.restoreLiveSettingsIfNeeded();
+		}
+	}
+
+	/**
+	 * After a too-long play order, once the order fits, send the live lights
+	 * and eye icon again and clear the repair flag
+	 * @returns {Promise<void>} Throws if they can't be sent (the flag stays)
+	 */
+	async restoreLiveSettingsIfNeeded() {
+		const { orderRepairNeeded, orderLength } = this.state.device;
+		if (!orderRepairNeeded || (orderLength ?? 0) > MAX_PLAY_ORDER_LENGTH) {
+			return;
+		}
+		try {
+			await this.restoreLiveSettings();
+		} catch (error) {
+			throw new Error(
+				`The play order fits now, but sending the live settings failed: ${error.message}`,
+			);
+		}
+		// The device may have reported a too-long order again meanwhile
+		if ((this.state.device.orderLength ?? 0) > MAX_PLAY_ORDER_LENGTH) return;
+		this.state.updateDevice({ orderRepairNeeded: false });
+		this.log("Live settings sent again after a too-long play order.");
+	}
+
+	/**
+	 * Put a too-long play order right: keep its first MAX_PLAY_ORDER_LENGTH
+	 * files, then send the live lights and eye icon again, since the long
+	 * order was written over them (broken values become static white and
+	 * the first eye icon). Movement isn't sent, since that starts a move.
+	 * Also only sends the live settings when the order already fits.
+	 * @returns {Promise<void>} Throws if the order or settings can't be sent
+	 */
+	async fixPlayOrder() {
+		if (!this.connection.isConnected()) {
+			throw new Error("Device not connected");
+		}
+		// The device's order as it is now
+		await this.readOrderedFileNames();
+		const order = [...new Set(this.state.device.order ?? [])]
+			.filter((serial) => this.state.getFile(serial)?.name?.trim())
+			.slice(0, MAX_PLAY_ORDER_LENGTH);
+		if ((this.state.device.orderLength ?? 0) > MAX_PLAY_ORDER_LENGTH) {
+			if (order.length === 0) {
+				throw new Error(
+					"None of the files in the play order is in the file list",
+				);
+			}
+			this.log(
+				`Shortening the play order from ${this.state.device.orderLength} files to ${JSON.stringify(order)}`,
+				LOG_CLASSES.WARNING,
+			);
+			// Sends the live settings again too
+			await this.setFileOrder(order);
+			await this.readOrderedFileNames();
+			const length = this.state.device.orderLength ?? 0;
+			if (length > MAX_PLAY_ORDER_LENGTH) {
+				this.state.updateDevice({ orderRepairNeeded: true });
+				throw new Error(
+					`The device still reports ${length} files in its play order`,
+				);
+			}
+		}
+		await this.restoreLiveSettingsIfNeeded();
+	}
+
+	/**
+	 * Send the live lights and eye icon again with broken values reset, after
+	 * a too-long play order overwrote them
+	 * @returns {Promise<void>}
+	 */
+	async restoreLiveSettings() {
+		const profile = DEVICE_PROFILES[this.state.deviceType];
+		const live = this.state.live;
+		if (!live.lights?.length) {
+			throw new Error(
+				"The live settings haven't been read from the device yet",
+			);
+		}
+		const settings = saneLiveSettings(profile, live);
+		await applyFileSettings(this.connection, 0, "", settings, {
+			withMovement: false,
+			hasEyeImage: profile?.hasEyeImage,
+			delayMs: APPLY_ALL_COMMAND_DELAY_MS,
+			scene: currentLightScene(
+				this.state.deviceType,
+				this.state.device?.version,
+				Object.values(LIGHT_SCENES).includes(live.scene)
+					? live.scene
+					: LIGHT_SCENES.CUSTOM,
+			),
+		});
+		this.state.updateLive({
+			lights: settings.lights,
+			eyeIcon: settings.eyeIcon,
+		});
 	}
 }
