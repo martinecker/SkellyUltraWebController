@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-07T03:47:08.991441
+ * Generated: 2026-12-07T07:09:00.304560
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -3858,7 +3858,7 @@ class Uploader {
 		const records = parseInt(reply.slice(12, 14), 16);
 		if (records - (replacing ? 1 : 0) >= MAX_SETTINGS_RECORDS) {
 			throw new Error(
-				`The device holds ${records} file settings records and takes no new file at ${MAX_SETTINGS_RECORDS} or more, like the phone app. Delete files, or format the device, to make room.`,
+				`The device holds ${records} file settings records and takes no new file at ${MAX_SETTINGS_RECORDS} or more. Delete files, or format the device, to make room.`,
 			);
 		}
 		// The app divides by 1000. If the device's KB are 1024 bytes, that
