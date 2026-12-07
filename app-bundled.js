@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-07T03:19:16.077352
+ * Generated: 2026-12-07T03:47:08.991441
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -551,7 +551,7 @@ const COMMANDS = {
 const RESPONSES = {
 	DEVICE_PARAMS: "BBE0", // channels, PIN, Wi-Fi password, show mode, name
 	LIVE_MODE: "BBE1", // movement, 6 lights, eye icon, scene (scene firmware)
-	CAPACITY: "BBD2", // free KB u32, file count, mode
+	CAPACITY: "BBD2", // free KB u32, settings records, mode
 	FILE_ORDER: "BBD1", // count, serials u16 in play order
 	FILE_INFO: "BBD0", // one file: serial, cluster, total, settings, name
 	VOLUME: "BBE5", // volume
@@ -2207,7 +2207,9 @@ function unknownDevice() {
 		channels: [],
 		volume: null,
 		capacityKb: null, // Free space in KB
-		fileCount: null, // Count reported by device in capacity query
+		// Settings records the device holds (capacity query, D2 byte 6): one
+		// per file, plus one leaked by each upload over an existing file
+		settingsRecords: null,
 		filesReceived: null, // Count of files actually received in file list
 		order: null, // Play order: enabled file serials, first to last
 		// Entries the device reports in its play order: more than order holds
@@ -5529,21 +5531,21 @@ class ProtocolParser {
 	}
 
 	/**
-	 * Parse capacity (BBD2): free KB u32, file count, mode (one byte, 0 =
-	 * transfer mode; meaning unverified, see PROTOCOL.md)
+	 * Parse capacity (BBD2): free KB u32, settings records, mode (one byte,
+	 * 0 = transfer mode; meaning unverified, see PROTOCOL.md)
 	 */
 	parseCapacity(hex) {
 		const capacityKB = parseInt(hex.slice(4, 12), 16);
-		const count = parseInt(hex.slice(12, 14), 16);
+		const records = parseInt(hex.slice(12, 14), 16);
 		const mode = parseInt(hex.slice(14, 16), 16);
 
 		this.state.updateDevice({
 			capacityKb: capacityKB,
-			fileCount: count,
+			settingsRecords: records,
 		});
 
 		this.log(
-			`Capacity ${capacityKB}KB remaining, fileCount=${count}, mode=${mode}`,
+			`Capacity ${capacityKB}KB remaining, settingsRecords=${records}, mode=${mode}`,
 		);
 	}
 
@@ -8761,22 +8763,19 @@ class DevicePanel {
 			device.capacityKb != null ? `${device.capacityKb} KB remaining` : "—",
 		);
 
-		const fileCount = $("#statFileCount");
-		if (fileCount) {
-			const reported = device.fileCount ?? "—";
-			const received = device.filesReceived ?? "—";
-			const mismatch =
-				device.fileCount != null &&
-				device.filesReceived != null &&
-				device.fileCount !== device.filesReceived;
+		setText("#statFileCount", device.filesReceived ?? "—");
 
-			fileCount.textContent = `${received} / ${reported}`;
-
-			// Add warning styling if counts don't match
-			fileCount.style.color = mismatch ? "var(--warn)" : "";
-			fileCount.title = mismatch
-				? "Received count differs from reported count"
-				: "";
+		// Not the file count: each upload over an existing file leaks one
+		const records = $("#statSettingsRecords");
+		if (records) {
+			const count = device.settingsRecords;
+			const full = count != null && count >= MAX_SETTINGS_RECORDS;
+			records.textContent =
+				count != null ? `${count} / ${MAX_SETTINGS_RECORDS}` : "—";
+			records.style.color = full ? "var(--warn)" : "";
+			records.title = full
+				? "The device takes no new file now. Delete files to free records, or format the device with the phone app."
+				: `Movement, eye and light records the device holds: one per file, plus one for each upload over an existing file (until the next format). The device takes no new file at ${MAX_SETTINGS_RECORDS} or more.`;
 		}
 
 		setText("#statOrder", device.order ? JSON.stringify(device.order) : "—");

@@ -192,21 +192,21 @@ export class ProtocolParser {
 	}
 
 	/**
-	 * Parse capacity (BBD2): free KB u32, file count, mode (one byte, 0 =
-	 * transfer mode; meaning unverified, see PROTOCOL.md)
+	 * Parse capacity (BBD2): free KB u32, settings records, mode (one byte,
+	 * 0 = transfer mode; meaning unverified, see PROTOCOL.md)
 	 */
 	parseCapacity(hex) {
 		const capacityKB = parseInt(hex.slice(4, 12), 16);
-		const count = parseInt(hex.slice(12, 14), 16);
+		const records = parseInt(hex.slice(12, 14), 16);
 		const mode = parseInt(hex.slice(14, 16), 16);
 
 		this.state.updateDevice({
 			capacityKb: capacityKB,
-			fileCount: count,
+			settingsRecords: records,
 		});
 
 		this.log(
-			`Capacity ${capacityKB}KB remaining, fileCount=${count}, mode=${mode}`,
+			`Capacity ${capacityKB}KB remaining, settingsRecords=${records}, mode=${mode}`,
 		);
 	}
 

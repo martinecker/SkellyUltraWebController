@@ -9,6 +9,7 @@ import {
 	isTestedFirmware,
 	LOG_CLASSES,
 	MAX_LIVE_NAME_LENGTH,
+	MAX_SETTINGS_RECORDS,
 } from "./constants.js";
 import {
 	buildSetPinAndName,
@@ -337,22 +338,19 @@ export class DevicePanel {
 			device.capacityKb != null ? `${device.capacityKb} KB remaining` : "—",
 		);
 
-		const fileCount = $("#statFileCount");
-		if (fileCount) {
-			const reported = device.fileCount ?? "—";
-			const received = device.filesReceived ?? "—";
-			const mismatch =
-				device.fileCount != null &&
-				device.filesReceived != null &&
-				device.fileCount !== device.filesReceived;
+		setText("#statFileCount", device.filesReceived ?? "—");
 
-			fileCount.textContent = `${received} / ${reported}`;
-
-			// Add warning styling if counts don't match
-			fileCount.style.color = mismatch ? "var(--warn)" : "";
-			fileCount.title = mismatch
-				? "Received count differs from reported count"
-				: "";
+		// Not the file count: each upload over an existing file leaks one
+		const records = $("#statSettingsRecords");
+		if (records) {
+			const count = device.settingsRecords;
+			const full = count != null && count >= MAX_SETTINGS_RECORDS;
+			records.textContent =
+				count != null ? `${count} / ${MAX_SETTINGS_RECORDS}` : "—";
+			records.style.color = full ? "var(--warn)" : "";
+			records.title = full
+				? "The device takes no new file now. Delete files to free records, or format the device with the phone app."
+				: `Movement, eye and light records the device holds: one per file, plus one for each upload over an existing file (until the next format). The device takes no new file at ${MAX_SETTINGS_RECORDS} or more.`;
 		}
 
 		setText("#statOrder", device.order ? JSON.stringify(device.order) : "—");

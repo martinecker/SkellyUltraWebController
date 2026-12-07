@@ -507,7 +507,7 @@ export const COMMANDS = {
 export const RESPONSES = {
 	DEVICE_PARAMS: "BBE0", // channels, PIN, Wi-Fi password, show mode, name
 	LIVE_MODE: "BBE1", // movement, 6 lights, eye icon, scene (scene firmware)
-	CAPACITY: "BBD2", // free KB u32, file count, mode
+	CAPACITY: "BBD2", // free KB u32, settings records, mode
 	FILE_ORDER: "BBD1", // count, serials u16 in play order
 	FILE_INFO: "BBD0", // one file: serial, cluster, total, settings, name
 	VOLUME: "BBE5", // volume

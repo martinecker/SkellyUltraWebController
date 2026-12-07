@@ -180,12 +180,12 @@ test("BBD0 with another total during a refresh starts the count over", async () 
 	fileManager.endFetch();
 });
 
-test("BBD2: free KB u32, file count, one mode byte", () => {
+test("BBD2: free KB u32, settings records, one mode byte", () => {
 	const { state, parser } = setup();
-	// 1000 KB free, 5 files, mode 1, then padding the old code read as part of the mode
+	// 1000 KB free, 5 records, mode 1, then padding the old code read as part of the mode
 	parser.parse("BBD2000003E80501FFFFFF00");
 	assert.equal(state.device.capacityKb, 1000);
-	assert.equal(state.device.fileCount, 5);
+	assert.equal(state.device.settingsRecords, 5);
 });
 
 test("light blocks: 6 channels of mode, brightness, rgb, cycle, speed", () => {

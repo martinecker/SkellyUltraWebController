@@ -20,7 +20,9 @@ function unknownDevice() {
 		channels: [],
 		volume: null,
 		capacityKb: null, // Free space in KB
-		fileCount: null, // Count reported by device in capacity query
+		// Settings records the device holds (capacity query, D2 byte 6): one
+		// per file, plus one leaked by each upload over an existing file
+		settingsRecords: null,
 		filesReceived: null, // Count of files actually received in file list
 		order: null, // Play order: enabled file serials, first to last
 		// Entries the device reports in its play order: more than order holds
