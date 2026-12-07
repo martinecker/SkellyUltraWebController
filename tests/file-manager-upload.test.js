@@ -195,7 +195,10 @@ test("an upload sends C0, every chunk once, C2, C3, then refreshes", async () =>
 			connection.sent.lastIndexOf(COMMANDS.SEND_DATA_CHUNK),
 	);
 	assert.ok(at(COMMANDS.CONFIRM_FILE) > at(COMMANDS.END_SEND_DATA));
-	assert.ok(at(COMMANDS.QUERY_FILE_LIST) > at(COMMANDS.CONFIRM_FILE));
+	assert.ok(
+		connection.sent.lastIndexOf(COMMANDS.QUERY_FILE_LIST) >
+			at(COMMANDS.CONFIRM_FILE),
+	);
 	assert.equal(count(connection, COMMANDS.CANCEL_SEND), 0);
 });
 
@@ -438,19 +441,30 @@ test("an overwrite restores the file's settings and warns when they didn't stick
 });
 
 test("a new file is put first in the play order the device had", async () => {
-	let orderQueries = 0;
+	let uploaded = false;
 	const { state, connection, fileManager } = setup({
 		replies: {
 			...UPLOAD_OK,
+			[COMMANDS.CONFIRM_FILE]: () => {
+				uploaded = true;
+				return UPLOAD_OK[COMMANDS.CONFIRM_FILE];
+			},
 			[COMMANDS.QUERY_FILE_ORDER]: () =>
-				++orderQueries === 1
+				!uploaded
 					? "BBD10200010002" // before: a, b
 					: "BBD103000200030003", // after: b, new, new (the device's mistake)
-			[COMMANDS.QUERY_FILE_LIST]: [
-				fileInfo({ serial: 1, total: 3, name: "a.mp3" }),
-				fileInfo({ serial: 2, total: 3, name: "b.mp3" }),
-				fileInfo({ serial: 3, total: 3, name: "new.mp3" }),
-			],
+			// The device's list gets new.mp3 with the upload
+			[COMMANDS.QUERY_FILE_LIST]: () =>
+				uploaded
+					? [
+							fileInfo({ serial: 1, total: 3, name: "a.mp3" }),
+							fileInfo({ serial: 2, total: 3, name: "b.mp3" }),
+							fileInfo({ serial: 3, total: 3, name: "new.mp3" }),
+						]
+					: [
+							fileInfo({ serial: 1, total: 2, name: "a.mp3" }),
+							fileInfo({ serial: 2, total: 2, name: "b.mp3" }),
+						],
 		},
 	});
 	state.setFile(1, { serial: 1, name: "a.mp3" });

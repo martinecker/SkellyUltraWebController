@@ -168,27 +168,45 @@ test("a failed repair after a delete keeps the flag", async () => {
 
 // ---- uploads ----------------------------------------------------------------
 
-/** Ten files a..j, all enabled; the device lists `extra` after them */
-function deviceWithTenEnabled({ extra = [], countBefore = 10, countAfter }) {
+/**
+ * Ten files f0..f9, all enabled, which the page knows. The device also has
+ * the files in `before` (the page's list doesn't show them yet) and gets
+ * the ones in `added` with the upload. With `noList` it sends no
+ * list, with `noOrder` no play order.
+ */
+function deviceWithTenEnabled({
+	before = [],
+	added = [],
+	noList = false,
+	noOrder = false,
+}) {
 	const names = range(10).map((i) => `f${i}.mp3`);
-	const all = [...names, ...extra];
-	const total = all.length;
-	let capacityQueries = 0;
+	let uploaded = false;
 	const env = setup({
 		replies: {
 			// The device leaves a full order alone, for a new file too
-			[COMMANDS.QUERY_FILE_ORDER]: orderReply(range(10)),
-			[COMMANDS.QUERY_FILE_LIST]: all.map((name, i) =>
-				fileInfo({ serial: i + 1, total, name }),
-			),
-			[COMMANDS.QUERY_CAPACITY]: () =>
-				`BBD2${intToHex(100000, 4)}${intToHex(
-					++capacityQueries <= 2 ? countBefore : countAfter,
-					1,
-				)}00`,
+			[COMMANDS.QUERY_FILE_ORDER]: () =>
+				noOrder ? null : orderReply(range(10)),
+			[COMMANDS.QUERY_FILE_LIST]: () => {
+				if (noList) return null;
+				const all = [...names, ...before, ...(uploaded ? added : [])];
+				return all.map((name, i) =>
+					fileInfo({
+						serial: i + 1,
+						total: all.length,
+						name,
+						eyeIcon: name === "hidden.mp3" ? 5 : 1,
+					}),
+				);
+			},
+			// The "file count" byte isn't the number of files: it plays no part
+			[COMMANDS.QUERY_CAPACITY]: `BBD2${intToHex(100000, 4)}${intToHex(84, 1)}00`,
 			[COMMANDS.START_SEND_DATA]: "BBC00000000000",
 			[COMMANDS.END_SEND_DATA]: "BBC200",
-			[COMMANDS.CONFIRM_FILE]: "BBC300",
+			[COMMANDS.CONFIRM_FILE]: () => {
+				uploaded = true;
+				return "BBC300";
+			},
 		},
 	});
 	names.forEach((name, i) => {
@@ -216,8 +234,7 @@ async function upload(state, fileManager, name) {
 
 test("a new file with 10 enabled goes first and the last one is disabled", async () => {
 	const { state, connection, fileManager, logs } = deviceWithTenEnabled({
-		extra: ["new.mp3"],
-		countAfter: 11,
+		added: ["new.mp3"],
 	});
 	await upload(state, fileManager, "new.mp3");
 	assert.deepEqual(
@@ -228,13 +245,36 @@ test("a new file with 10 enabled goes first and the last one is disabled", async
 });
 
 test("an overwrite of a file the list didn't show leaves a full order", async () => {
-	// The file was on the device already: the file count stays the same
+	// The device's own list has the file: it's an overwrite
 	const { state, connection, fileManager } = deviceWithTenEnabled({
-		extra: ["hidden.mp3"],
-		countBefore: 11,
-		countAfter: 11,
+		before: ["hidden.mp3"],
 	});
 	await upload(state, fileManager, "hidden.mp3");
+	assert.deepEqual(orderFrames(connection), []);
+	// Its settings from the device's list are sent again, to its cluster
+	assert.ok(
+		connection.frames.some((hex) =>
+			hex.startsWith(`${COMMANDS.SET_EYE_ICON}0500${intToHex(1011, 4)}`),
+		),
+	);
+});
+
+test("without the device's file list the play order is left alone", async () => {
+	const { state, connection, fileManager, logs } = deviceWithTenEnabled({
+		added: ["new.mp3"],
+		noList: true,
+	});
+	await upload(state, fileManager, "new.mp3");
+	assert.deepEqual(orderFrames(connection), []);
+	assert.ok(logs.some((line) => line.includes("won't be put right")));
+});
+
+test("without the device's play order the cached one isn't used", async () => {
+	const { state, connection, fileManager } = deviceWithTenEnabled({
+		added: ["new.mp3"],
+		noOrder: true,
+	});
+	await upload(state, fileManager, "new.mp3");
 	assert.deepEqual(orderFrames(connection), []);
 });
 

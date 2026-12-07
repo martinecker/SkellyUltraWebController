@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-06T23:01:30.786572
+ * Generated: 2026-12-07T00:50:46.000704
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -4400,22 +4400,35 @@ class FileManager {
 		// If this upload overwrites an existing file, the device resets that
 		// file's light/movement/eye settings to default. Capture them now so
 		// they can be restored once the new upload lands.
-		const existingFile = this.state.hasFileName(fileName);
+		let existingFile = this.state.hasFileName(fileName);
 
 		this.state.startTransfer();
 
 		try {
 			// A new file makes the device rewrite the play order, and it gets
-			// that wrong (it drops the first entry and lists the last one twice).
+			// that wrong (it drops the first entry and lists the last one twice);
+			// with the order full it leaves it alone, the new file disabled.
 			// Remember the order by name, so it can be put right afterwards.
-			const previousOrderNames = existingFile
-				? null
-				: await this.readOrderedFileNames();
-			// With the play order full the device leaves it alone for a new
-			// file too; its file count tells that from an overwrite
-			const previousFileCount = existingFile
-				? null
-				: await this.readFileCount();
+			// The list shown may not know the file, so the device's list
+			// decides whether it's new (without it, the order is left alone).
+			let previousOrderNames = null;
+			if (!existingFile) {
+				this.refreshFileList();
+				if (await this.waitForFileListRefresh()) {
+					existingFile = this.state.hasFileName(fileName);
+					if (!existingFile) {
+						// Only the device's order: the cached one may name other files
+						previousOrderNames = await this.readOrderedFileNames({
+							useCached: false,
+						});
+					}
+				} else {
+					this.log(
+						"File list refresh didn't finish (a device without files sends none); the play order won't be put right after the upload.",
+						LOG_CLASSES.WARNING,
+					);
+				}
+			}
 
 			await this.uploader.upload(
 				fileBytes,
@@ -4446,11 +4459,7 @@ class FileManager {
 			this.refreshFileList();
 
 			if (previousOrderNames) {
-				await this.putNewFileFirst(
-					fileName,
-					previousOrderNames,
-					previousFileCount,
-				);
+				await this.putNewFileFirst(fileName, previousOrderNames);
 			}
 
 			// Verify the restored settings actually stuck, since these are
@@ -4486,10 +4495,13 @@ class FileManager {
 	 * Ask the device for its play order (D1) and return the enabled file names
 	 * in that order. The cached order can be stale (another app or Skelly
 	 * session may have changed it), so it is only used if the device doesn't
-	 * answer.
+	 * answer, unless `useCached` is false.
+	 * @param {Object} [options]
+	 * @param {boolean} [options.useCached=true] - Fall back to the last order
+	 *   read if the device doesn't answer
 	 * @returns {Promise<string[]|null>} null if no play order is known
 	 */
-	async readOrderedFileNames() {
+	async readOrderedFileNames({ useCached = true } = {}) {
 		try {
 			const reply = await sendAndWait(
 				this.connection,
@@ -4503,9 +4515,10 @@ class FileManager {
 			);
 		} catch (error) {
 			this.log(
-				`No play order from the device (${error.message}); using the last one read.`,
+				`No play order from the device (${error.message})${useCached ? "; using the last one read" : ""}.`,
 				LOG_CLASSES.WARNING,
 			);
+			if (!useCached) return null;
 		}
 		return this.orderedFileNames();
 	}
@@ -4567,29 +4580,6 @@ class FileManager {
 	}
 
 	/**
-	 * Ask the device how many files it has (D2)
-	 * @returns {Promise<number|null>} null if it doesn't answer
-	 */
-	async readFileCount() {
-		try {
-			const reply = await sendAndWait(
-				this.connection,
-				buildCommand(COMMANDS.QUERY_CAPACITY),
-				RESPONSES.CAPACITY,
-				TIMEOUTS.ACK,
-			);
-			const count = parseInt(reply.slice(12, 14), 16);
-			return Number.isInteger(count) ? count : null;
-		} catch (error) {
-			this.log(
-				`No file count from the device (${error.message}).`,
-				LOG_CLASSES.WARNING,
-			);
-			return null;
-		}
-	}
-
-	/**
 	 * After a new upload, make the new file first in the play order and keep
 	 * the other files in the order and enabled state they had before. With
 	 * MAX_PLAY_ORDER_LENGTH files enabled already, the last one is disabled to
@@ -4597,15 +4587,9 @@ class FileManager {
 	 * succeeded.
 	 * @param {string} fileName - The uploaded file
 	 * @param {string[]} previousOrderNames - Enabled file names before the upload
-	 * @param {number|null} [previousFileCount] - The device's file count before
-	 *   the upload (D2), null if unknown
 	 * @returns {Promise<void>}
 	 */
-	async putNewFileFirst(
-		fileName,
-		previousOrderNames,
-		previousFileCount = null,
-	) {
+	async putNewFileFirst(fileName, previousOrderNames) {
 		if (!(await this.waitForFileListRefresh())) {
 			this.log(
 				"File list refresh didn't finish; play order left as the device set it.",
@@ -4633,18 +4617,6 @@ class FileManager {
 			a.length === b.length && a.every((value, i) => value === b[i]);
 
 		if (same(current, wanted)) return;
-		// The device didn't touch the order. It does that for a new file when
-		// the order is full, and for an overwrite of a file the list didn't
-		// show; the file count (D2, refreshed with the list) tells them apart.
-		// Without it the file counts as new: at worst an overwrite moves first.
-		if (same(current, previous)) {
-			const fileCount = this.state.device?.fileCount;
-			const isNew =
-				!Number.isInteger(previousFileCount) ||
-				!Number.isInteger(fileCount) ||
-				fileCount > previousFileCount;
-			if (!isNew) return;
-		}
 		if (dropped.length > 0) {
 			const names = dropped.map((s) => this.state.getFile(s)?.name ?? s);
 			this.log(
@@ -4654,7 +4626,9 @@ class FileManager {
 		}
 
 		this.log(
-			`Device changed the play order from ${JSON.stringify(previous)} to ${JSON.stringify(current)} on upload; setting ${JSON.stringify(wanted)}`,
+			same(current, previous)
+				? `Device left the play order as ${JSON.stringify(current)} on upload; setting ${JSON.stringify(wanted)}`
+				: `Device changed the play order from ${JSON.stringify(previous)} to ${JSON.stringify(current)} on upload; setting ${JSON.stringify(wanted)}`,
 		);
 		try {
 			await this.setFileOrder(wanted);
