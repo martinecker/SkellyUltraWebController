@@ -109,20 +109,6 @@ const count = (connection, tag) =>
 /** A loss report (BBC1 lost = 1) for a chunk */
 const lossReport = (index) => frame("BBC1", `01${intToHex(index, 2)}`);
 
-test("an overwrite whose settings can't be restored still succeeds", async () => {
-	const { state, connection, fileManager, logs } = setup({
-		replies: UPLOAD_OK,
-		failTags: [COMMANDS.SET_MOVEMENT_ACTION],
-	});
-	state.setFile(1, { serial: 1, cluster: 1000, name: "a.mp3", action: 255 });
-
-	await upload(state, fileManager);
-
-	assert.ok(logs.some((m) => m.includes("Failed to restore")));
-	assert.ok(connection.sent.includes(COMMANDS.CONFIRM_FILE));
-	assert.ok(!connection.sent.includes(COMMANDS.CANCEL_SEND), "no C4");
-});
-
 test("no answer to C2 closes the upload with C4", async () => {
 	const replies = { ...UPLOAD_OK };
 	delete replies[COMMANDS.END_SEND_DATA];
@@ -400,28 +386,102 @@ test("cancel stops the upload and sends C4 once", async () => {
 	assert.equal(count(connection, COMMANDS.CONFIRM_FILE), 0);
 });
 
-test("an overwrite restores the file's settings and warns when they didn't stick", async () => {
-	const { state, connection, fileManager, logs } = setup({
+/**
+ * A device with a.mp3 (movement 255, cluster 1000), b.mp3 and c.mp3,
+ * played c, a, b. Deleting a moves b and c down one serial; the upload
+ * adds a.mp3 again as serial 3 with a new cluster and movement `newAction`
+ * (what the device keeps of the restore).
+ */
+function replacingDevice({
+	records = 3,
+	deleteReply = "BBC700",
+	confirmReply = "BBC300",
+	newAction = 255,
+	failTags = [],
+	deleteSilently = false,
+	storeAnyway = false,
+} = {}) {
+	let phase = "before"; // then "deleted", "uploaded"
+	const order = (serials) =>
+		`BBD1${intToHex(serials.length, 1)}${serials.map((s) => intToHex(s, 2)).join("")}`;
+	const env = setup({
+		failTags,
 		replies: {
 			...UPLOAD_OK,
-			// After the upload the device lists the file with movement 2
-			[COMMANDS.QUERY_FILE_LIST]: fileInfo({
-				serial: 1,
-				total: 1,
-				name: "a.mp3",
-				cluster: 1000,
-				action: 2,
-			}),
+			// A delete frees a record, an upload takes one
+			[COMMANDS.QUERY_CAPACITY]: () =>
+				`BBD2${intToHex(100000, 4)}${intToHex(phase === "deleted" ? records - 1 : records, 1)}00`,
+			[COMMANDS.DELETE_FILE]: () => {
+				if (deleteReply === "BBC700") phase = "deleted";
+				// Deleted, but the reply is lost
+				return deleteSilently ? null : deleteReply;
+			},
+			[COMMANDS.CONFIRM_FILE]: () => {
+				// storeAnyway: stored, but the end reported as failed
+				if (confirmReply === "BBC300" || storeAnyway) phase = "uploaded";
+				return confirmReply;
+			},
+			[COMMANDS.QUERY_FILE_LIST]: () => {
+				const files = [
+					...(phase === "before" ? [{ name: "a.mp3", cluster: 1000 }] : []),
+					{ name: "b.mp3", cluster: 1002 },
+					{ name: "c.mp3", cluster: 1003 },
+					...(phase === "uploaded"
+						? [{ name: "a.mp3", cluster: 1010, action: newAction }]
+						: []),
+				];
+				return files.map((file, i) =>
+					fileInfo({ ...file, serial: i + 1, total: files.length }),
+				);
+			},
+			// After the delete the device keeps a's entry (c, b, b), then
+			// mangles the order on upload
+			[COMMANDS.QUERY_FILE_ORDER]: () =>
+				({
+					before: order([3, 1, 2]),
+					deleted: order([2, 1, 1]),
+					uploaded: order([3, 2, 1]),
+				})[phase],
 		},
 	});
-	state.setFile(1, { serial: 1, cluster: 1000, name: "a.mp3", action: 255 });
+	env.state.setFile(1, {
+		serial: 1,
+		cluster: 1000,
+		name: "a.mp3",
+		action: 255,
+	});
+	return env;
+}
+
+/** The C9 frames sent: [total, position, serial] */
+const orderWrites = (connection) =>
+	connection.frames
+		.filter((hex) => hex.startsWith(COMMANDS.SET_FILE_ORDER))
+		.map((hex) => [
+			parseInt(hex.slice(4, 6), 16),
+			parseInt(hex.slice(6, 8), 16),
+			parseInt(hex.slice(8, 12), 16),
+		]);
+
+test("a replace deletes the old file first and restores its settings and place", async () => {
+	const { state, connection, fileManager, logs } = replacingDevice({
+		newAction: 2,
+	});
 
 	await upload(state, fileManager);
 
-	// No play order read for an overwrite
-	const c3 = connection.sent.indexOf(COMMANDS.CONFIRM_FILE);
-	assert.ok(!connection.sent.slice(0, c3).includes(COMMANDS.QUERY_FILE_ORDER));
-	// The movement is sent again for the file's cluster after C3
+	// C7 for the old file's serial and cluster, before C0
+	const c7 = connection.frames.findIndex((hex) =>
+		hex.startsWith(COMMANDS.DELETE_FILE),
+	);
+	assert.ok(c7 >= 0, "deleted");
+	assert.ok(
+		connection.frames[c7].startsWith(
+			`${COMMANDS.DELETE_FILE}${intToHex(1, 2)}${intToHex(1000, 4)}`,
+		),
+	);
+	assert.ok(c7 < connection.sent.indexOf(COMMANDS.START_SEND_DATA));
+	// The movement is sent again for the new file's cluster after C3
 	const restore = connection.frames.find((hex) =>
 		hex.startsWith(COMMANDS.SET_MOVEMENT_ACTION),
 	);
@@ -430,7 +490,13 @@ test("an overwrite restores the file's settings and warns when they didn't stick
 		connection.frames.indexOf(restore) >
 			connection.sent.indexOf(COMMANDS.CONFIRM_FILE),
 	);
-	assert.ok(restore.includes(intToHex(1000, 4)), "for the file's cluster");
+	assert.ok(restore.includes(intToHex(1010, 4)), "for the new cluster");
+	// c, a, b with the serials after the replace
+	assert.deepEqual(orderWrites(connection), [
+		[3, 1, 2],
+		[3, 2, 3],
+		[3, 3, 1],
+	]);
 	assert.ok(
 		logs.some(
 			(line) =>
@@ -438,6 +504,119 @@ test("an overwrite restores the file's settings and warns when they didn't stick
 				line.includes("movement (expected 255, got 2)"),
 		),
 	);
+});
+
+test("a replace whose settings can't be restored still succeeds", async () => {
+	const { state, connection, fileManager, logs } = replacingDevice({
+		failTags: [COMMANDS.SET_MOVEMENT_ACTION],
+	});
+
+	await upload(state, fileManager);
+
+	assert.ok(logs.some((m) => m.includes("Failed to restore")));
+	assert.ok(connection.sent.includes(COMMANDS.CONFIRM_FILE));
+	assert.ok(!connection.sent.includes(COMMANDS.CANCEL_SEND), "no C4");
+});
+
+test("a new file is refused at 30 settings records", async () => {
+	const { state, connection, fileManager } = replacingDevice({ records: 30 });
+	await assert.rejects(
+		upload(state, fileManager, { name: "new.mp3" }),
+		/holds 30 file settings records/,
+	);
+	assert.ok(!connection.sent.includes(COMMANDS.START_SEND_DATA));
+});
+
+test("a replace may go ahead at 30 records, since the delete frees one", async () => {
+	const { state, connection, fileManager } = replacingDevice({ records: 30 });
+	await upload(state, fileManager);
+	assert.ok(connection.sent.includes(COMMANDS.DELETE_FILE));
+	assert.ok(connection.sent.includes(COMMANDS.CONFIRM_FILE));
+});
+
+test("a replace at 31 records is refused before the delete", async () => {
+	const { state, connection, fileManager } = replacingDevice({ records: 31 });
+	await assert.rejects(upload(state, fileManager), /holds 31 file settings/);
+	assert.ok(!connection.sent.includes(COMMANDS.DELETE_FILE));
+	assert.ok(!connection.sent.includes(COMMANDS.START_SEND_DATA));
+});
+
+test("a replace stops if the device doesn't delete the old file", async () => {
+	const { state, connection, fileManager } = replacingDevice({
+		deleteReply: "BBC701",
+	});
+	await assert.rejects(
+		upload(state, fileManager),
+		/didn't delete the old a.mp3/,
+	);
+	assert.ok(!connection.sent.includes(COMMANDS.START_SEND_DATA));
+});
+
+test("a failed upload after the delete says so and puts the order right", async () => {
+	const { state, connection, fileManager } = replacingDevice({
+		confirmReply: "BBC301",
+	});
+	await assert.rejects(upload(state, fileManager), /old file was deleted/);
+	// c, b with the serials after the delete
+	assert.deepEqual(orderWrites(connection), [
+		[2, 1, 2],
+		[2, 2, 1],
+	]);
+	assert.equal(state.hasFileName("a.mp3"), null);
+});
+
+test("a timed-out delete that went through puts the order right", async () => {
+	const { state, connection, fileManager } = replacingDevice({
+		deleteSilently: true,
+	});
+	await assert.rejects(
+		upload(state, fileManager, { stepMs: 1000 }),
+		/Timeout waiting for BBC7.*old file was deleted/,
+	);
+	assert.ok(!connection.sent.includes(COMMANDS.START_SEND_DATA));
+	assert.deepEqual(orderWrites(connection), [
+		[2, 1, 2],
+		[2, 2, 1],
+	]);
+});
+
+test("a replace that landed despite a failed end is restored", async () => {
+	const { state, connection, fileManager } = replacingDevice({
+		confirmReply: "BBC301",
+		storeAnyway: true,
+		newAction: 2,
+	});
+	await assert.rejects(upload(state, fileManager), /new one is on the device/);
+	// Restored to the new file's cluster, and c, a, b again
+	assert.ok(
+		connection.frames.some(
+			(hex) =>
+				hex.startsWith(COMMANDS.SET_MOVEMENT_ACTION) &&
+				hex.includes(intToHex(1010, 4)),
+		),
+	);
+	assert.deepEqual(orderWrites(connection), [
+		[3, 1, 2],
+		[3, 2, 3],
+		[3, 3, 1],
+	]);
+});
+
+test("a file whose name differs in case isn't replaced", async () => {
+	const { state, connection, fileManager } = replacingDevice();
+	await upload(state, fileManager, { name: "A.mp3" });
+	assert.ok(!connection.sent.includes(COMMANDS.DELETE_FILE));
+});
+
+test("a replace needs the device's file list", async () => {
+	const replies = { ...UPLOAD_OK };
+	const { state, connection, fileManager } = setup({ replies });
+	state.setFile(1, { serial: 1, cluster: 1000, name: "a.mp3" });
+	await assert.rejects(
+		upload(state, fileManager, { stepMs: 1000 }),
+		/Couldn't read the device's file list to replace a.mp3/,
+	);
+	assert.ok(!connection.sent.includes(COMMANDS.DELETE_FILE));
 });
 
 test("a new file is put first in the play order the device had", async () => {

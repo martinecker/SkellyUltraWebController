@@ -79,16 +79,6 @@ test("file infos after the list is complete don't ask for the order again", asyn
 	);
 });
 
-test("waiting for a file ends as soon as its info arrives", async () => {
-	const { fileManager, parser } = setup();
-	await fileManager.refreshFileList();
-	const waiting = fileManager.waitForFileByName("b.mp3");
-	parser.parse(fileInfo({ serial: 1, total: 2, name: "a.mp3" }));
-	parser.parse(fileInfo({ serial: 2, total: 2, name: "b.mp3" }));
-	const file = await waiting;
-	assert.equal(file?.serial, 2);
-});
-
 test("waiting for the refresh ends with the play order", async () => {
 	const { fileManager, parser } = setup();
 	await fileManager.refreshFileList();

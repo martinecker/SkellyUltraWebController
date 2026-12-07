@@ -440,6 +440,13 @@ export const AUDIO_CONFIG = {
 // (PROTOCOL.md section 11). Never send a longer order.
 export const MAX_PLAY_ORDER_LENGTH = 10;
 
+// The device keeps one settings record (movement, eye, lights) per file and
+// reports how many it holds in D2's byte 6. Past about 30 it misbehaves (new
+// files get no record of their own, settings don't stick), so the Android app
+// refuses uploads at 30. An overwrite doesn't free the old record; only a
+// delete or a format does (PROTOCOL.md section 12).
+export const MAX_SETTINGS_RECORDS = 30;
+
 // BBD1 is always 27 bytes: count, room for this many serials, padding, CRC
 export const PLAY_ORDER_REPLY_SERIALS = 11;
 

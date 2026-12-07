@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-07T00:50:46.000704
+ * Generated: 2026-12-07T03:19:16.077352
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -483,6 +483,13 @@ const AUDIO_CONFIG = {
 // the next power-up lights, movement and the MODE button stop working
 // (PROTOCOL.md section 11). Never send a longer order.
 const MAX_PLAY_ORDER_LENGTH = 10;
+
+// The device keeps one settings record (movement, eye, lights) per file and
+// reports how many it holds in D2's byte 6. Past about 30 it misbehaves (new
+// files get no record of their own, settings don't stick), so the Android app
+// refuses uploads at 30. An overwrite doesn't free the old record; only a
+// delete or a format does (PROTOCOL.md section 12).
+const MAX_SETTINGS_RECORDS = 30;
 
 // BBD1 is always 27 bytes: count, room for this many serials, padding, CRC
 const PLAY_ORDER_REPLY_SERIALS = 11;
@@ -3819,11 +3826,17 @@ class Uploader {
 
 	/**
 	 * Throw if the device has no room for a file of this size, like the app
-	 * (D2 before C0). If the device doesn't answer, the upload goes ahead.
+	 * (D2 before C0): it needs free space for the file and a free settings
+	 * record (fewer than MAX_SETTINGS_RECORDS). If the device doesn't answer,
+	 * the upload goes ahead.
 	 * @param {number} size - File size in bytes
+	 * @param {Object} [options]
+	 * @param {boolean} [options.replacing=false] - A file the caller deletes
+	 *   before the upload frees a record. Its space isn't counted, since the
+	 *   device doesn't report a file's size.
 	 * @returns {Promise<void>}
 	 */
-	async checkFreeSpace(size) {
+	async checkFreeSpace(size, { replacing = false } = {}) {
 		let reply;
 		try {
 			reply = await sendAndWait(
@@ -3840,6 +3853,12 @@ class Uploader {
 			return;
 		}
 		const freeKB = parseInt(reply.slice(4, 12), 16);
+		const records = parseInt(reply.slice(12, 14), 16);
+		if (records - (replacing ? 1 : 0) >= MAX_SETTINGS_RECORDS) {
+			throw new Error(
+				`The device holds ${records} file settings records and takes no new file at ${MAX_SETTINGS_RECORDS} or more, like the phone app. Delete files, or format the device, to make room.`,
+			);
+		}
 		// The app divides by 1000. If the device's KB are 1024 bytes, that
 		// overestimates a little, which is safe.
 		const neededKB = Math.ceil(size / 1000);
@@ -4379,8 +4398,10 @@ class FileManager {
 	 * @returns {Promise<void>} Rejects without sending anything if another
 	 *   transfer is running (the device takes one at a time). A failure after
 	 *   the device accepted the upload sends C4 first (Uploader.upload).
-	 *   Failing to restore an overwritten file's settings doesn't fail the
-	 *   upload.
+	 *   A file with the same name on the device is replaced: deleted first,
+	 *   since an overwrite leaks its settings record, then its settings and
+	 *   play order place are restored (restoreReplacedFile). Failing to
+	 *   restore them doesn't fail the upload.
 	 */
 	async sendFile(
 		fileBytes,
@@ -4397,13 +4418,15 @@ class FileManager {
 			throw new Error("A transfer is already running");
 		}
 
-		// If this upload overwrites an existing file, the device resets that
-		// file's light/movement/eye settings to default. Capture them now so
-		// they can be restored once the new upload lands.
-		let existingFile = this.state.hasFileName(fileName);
+		// The list shown says whether this upload replaces a file; the
+		// device's list, read below, decides
+		const cachedFile = this.newestFileNamed(fileName);
 
 		this.state.startTransfer();
 
+		// The file this upload replaces, once its delete was sent, and the
+		// enabled file names before it
+		let replacing = null;
 		try {
 			// A new file makes the device rewrite the play order, and it gets
 			// that wrong (it drops the first entry and lists the last one twice);
@@ -4412,22 +4435,55 @@ class FileManager {
 			// The list shown may not know the file, so the device's list
 			// decides whether it's new (without it, the order is left alone).
 			let previousOrderNames = null;
-			if (!existingFile) {
-				this.refreshFileList();
-				if (await this.waitForFileListRefresh()) {
-					existingFile = this.state.hasFileName(fileName);
-					if (!existingFile) {
-						// Only the device's order: the cached one may name other files
-						previousOrderNames = await this.readOrderedFileNames({
-							useCached: false,
-						});
-					}
-				} else {
-					this.log(
-						"File list refresh didn't finish (a device without files sends none); the play order won't be put right after the upload.",
-						LOG_CLASSES.WARNING,
+			let existingFile = null;
+			this.refreshFileList();
+			if (await this.waitForFileListRefresh()) {
+				existingFile = this.newestFileNamed(fileName);
+				// Only the device's order: the cached one may name other files
+				previousOrderNames = existingFile
+					? this.orderedFileNames()
+					: await this.readOrderedFileNames({ useCached: false });
+			} else if (cachedFile) {
+				// The old file is deleted first, which needs the device's list
+				throw new Error(
+					`Couldn't read the device's file list to replace ${fileName}`,
+				);
+			} else {
+				this.log(
+					"File list refresh didn't finish (a device without files sends none); the play order won't be put right after the upload.",
+					LOG_CLASSES.WARNING,
+				);
+			}
+
+			if (existingFile) {
+				// The device takes an upload under an existing name, but keeps
+				// the old file's settings record as well as the new one's until
+				// the next format, and misbehaves past about 30 records. So the
+				// old file is deleted first, which frees its record; refuse
+				// before it's gone.
+				await this.uploader.checkFreeSpace(fileBytes.length, {
+					replacing: true,
+				});
+				this.log(`Deleting the old ${fileName} to replace it...`);
+				replacing = {
+					file: existingFile,
+					previousOrderNames,
+					// Files of this name the device had (names needn't be unique)
+					oldClusters: [...this.state.files.items.values()]
+						.filter((file) => file.name === fileName)
+						.map((file) => file.cluster),
+					deleted: false,
+				};
+				if (
+					!(await this.deleteFile(existingFile.serial, existingFile.cluster))
+				) {
+					// The device says it's still there: nothing to tidy
+					replacing = null;
+					throw new Error(
+						`The device didn't delete the old ${fileName}, so it wasn't replaced`,
 					);
 				}
+				replacing.deleted = true;
 			}
 
 			await this.uploader.upload(
@@ -4437,49 +4493,209 @@ class FileManager {
 				chunkDelayOverride,
 			);
 
-			// If this was an overwrite, restore the previous light/movement/eye
-			// settings right away — the device resets them to default on upload.
-			// The upload itself is done, so a failure here only gets logged.
-			if (existingFile) {
-				try {
-					await this.restoreFileSettings(
-						existingFile.cluster,
-						fileName,
-						existingFile,
-					);
-				} catch (error) {
-					this.log(
-						`Failed to restore the file's settings: ${error.message}`,
-						LOG_CLASSES.WARNING,
-					);
-				}
-			}
-
 			// Refresh file list
 			this.refreshFileList();
 
-			if (previousOrderNames) {
+			if (existingFile) {
+				await this.restoreReplacedFile(existingFile, previousOrderNames);
+			} else if (previousOrderNames) {
 				await this.putNewFileFirst(fileName, previousOrderNames);
 			}
-
-			// Verify the restored settings actually stuck, since these are
-			// unacknowledged writes the device can silently drop.
-			if (existingFile) {
-				const updatedFile = await this.waitForFileByName(fileName);
-				if (updatedFile) {
-					this.verifyRestoredSettings(existingFile, updatedFile);
-				} else {
-					this.log(
-						"Could not verify restored settings — file not found after refresh.",
-						LOG_CLASSES.WARNING,
-					);
+		} catch (error) {
+			// A failed upload, or a delete that timed out but went through,
+			// leaves the old file deleted
+			if (replacing) {
+				const outcome = await this.tidyAfterFailedReplace(replacing);
+				const note = {
+					landed:
+						"The old file was deleted before the upload, but the new one is on the device, with the old one's settings.",
+					deleted: "The old file was deleted before the upload.",
+					unknown: replacing.deleted
+						? "The old file was deleted before the upload."
+						: "The old file may have been deleted.",
+				}[outcome];
+				if (note) {
+					error.message = `${error.message.replace(/\.$/, "")}. ${note}`;
 				}
 			}
-		} catch (error) {
 			this.log(`File send error: ${error.message}`, LOG_CLASSES.WARNING);
 			throw error;
 		} finally {
 			this.state.endTransfer();
+		}
+	}
+
+	/**
+	 * The file with exactly this name that the device listed last (the
+	 * highest serial: an upload adds a file at the top), or null. Exact,
+	 * unlike state.hasFileName: a replace mustn't delete a file whose name
+	 * differs in case.
+	 * @param {string} name
+	 * @returns {Object|null}
+	 */
+	newestFileNamed(name) {
+		let newest = null;
+		for (const file of this.state.files.items.values()) {
+			if (file.name === name && (!newest || file.serial > newest.serial)) {
+				newest = file;
+			}
+		}
+		return newest;
+	}
+
+	/**
+	 * The serials the enabled files with these names have now, each once, at
+	 * most MAX_PLAY_ORDER_LENGTH (a play order read from the device can list
+	 * a file twice)
+	 * @param {string[]} names
+	 * @returns {number[]}
+	 */
+	orderForNames(names) {
+		const serials = names
+			.map((name) => this.newestFileNamed(name)?.serial)
+			.filter((serial) => serial != null);
+		return [...new Set(serials)].slice(0, MAX_PLAY_ORDER_LENGTH);
+	}
+
+	/**
+	 * Read the file list after a replace failed. If the old file is gone (the
+	 * upload failed after the delete, or the delete timed out but went
+	 * through), the device has renumbered the files above it and kept its
+	 * play order entry, which then points at another file: write the order
+	 * the other files had. If the new file landed anyway (the upload failed
+	 * at its end), give it the old file's settings and place. Problems are
+	 * logged, not thrown.
+	 * @param {Object} replacing
+	 * @param {Object} replacing.file - The old file's record
+	 * @param {string[]|null} replacing.previousOrderNames - Enabled file names
+	 *   before the delete
+	 * @param {number[]} replacing.oldClusters - Clusters of the files with
+	 *   this name before the delete
+	 * @returns {Promise<string>} "kept" (the old file is still there),
+	 *   "deleted", "landed" (the new file is there) or "unknown" (the list
+	 *   couldn't be read)
+	 */
+	async tidyAfterFailedReplace({ file, previousOrderNames, oldClusters }) {
+		this.refreshFileList();
+		if (!(await this.waitForFileListRefresh())) {
+			this.log(
+				"File list refresh didn't finish after the failed replace; play order left as the device set it.",
+				LOG_CLASSES.WARNING,
+			);
+			return "unknown";
+		}
+		const files = [...this.state.files.items.values()];
+		if (
+			files.some(
+				(other) => other.name === file.name && other.cluster === file.cluster,
+			)
+		) {
+			return "kept";
+		}
+		if (
+			files.some(
+				(other) =>
+					other.name === file.name && !oldClusters.includes(other.cluster),
+			)
+		) {
+			this.refreshFileList();
+			await this.restoreReplacedFile(file, previousOrderNames);
+			return "landed";
+		}
+		const wanted = this.orderForNames(
+			(previousOrderNames ?? []).filter((name) => name !== file.name),
+		);
+		const current = this.state.device?.order ?? [];
+		const same =
+			current.length === wanted.length &&
+			current.every((serial, i) => serial === wanted[i]);
+		if (wanted.length > 0 && !same) {
+			try {
+				await this.setFileOrder(wanted);
+			} catch (error) {
+				this.log(
+					`Failed to put the play order right: ${error.message}`,
+					LOG_CLASSES.WARNING,
+				);
+			}
+		}
+		return "deleted";
+	}
+
+	/**
+	 * After an upload that replaced a deleted file, give the new file the old
+	 * one's settings and place in the play order, and check that the
+	 * settings stuck. Problems are logged, not thrown, since the upload
+	 * itself succeeded. Call right after refreshFileList().
+	 * @param {Object} oldFile - The deleted file's record, with its settings
+	 * @param {string[]|null} previousOrderNames - Enabled file names before
+	 *   the delete
+	 * @returns {Promise<void>}
+	 */
+	async restoreReplacedFile(oldFile, previousOrderNames) {
+		const fileName = oldFile.name;
+		if (!(await this.waitForFileListRefresh())) {
+			this.log(
+				`File list refresh didn't finish; ${fileName}'s settings and play order place weren't restored.`,
+				LOG_CLASSES.WARNING,
+			);
+			return;
+		}
+		const newFile = this.newestFileNamed(fileName);
+		if (!newFile) {
+			this.log(
+				`${fileName} isn't in the file list; its settings and play order place weren't restored.`,
+				LOG_CLASSES.WARNING,
+			);
+			return;
+		}
+
+		try {
+			await this.restoreFileSettings(newFile.cluster, fileName, oldFile);
+		} catch (error) {
+			this.log(
+				`Failed to restore the file's settings: ${error.message}`,
+				LOG_CLASSES.WARNING,
+			);
+		}
+
+		// Verify the restored settings actually stuck, since these are
+		// unacknowledged writes the device can silently drop. Before the play
+		// order is written: the device's answer to the order query that
+		// follows would end this refresh early.
+		this.refreshFileList();
+		const updatedFile = (await this.waitForFileListRefresh())
+			? this.newestFileNamed(fileName)
+			: null;
+		if (updatedFile) {
+			this.verifyRestoredSettings(oldFile, updatedFile);
+		} else {
+			this.log(
+				"Could not verify restored settings — file not found after refresh. Play order left as the device set it.",
+				LOG_CLASSES.WARNING,
+			);
+			return;
+		}
+
+		// The names map to the serials the device uses now, the old file's
+		// name to the new file
+		const wanted = this.orderForNames(previousOrderNames ?? []);
+		const current = this.state.device?.order ?? [];
+		const same =
+			current.length === wanted.length &&
+			current.every((serial, i) => serial === wanted[i]);
+		if (wanted.length > 0 && !same) {
+			this.log(
+				`Play order after replacing ${fileName} is ${JSON.stringify(current)}; setting ${JSON.stringify(wanted)}`,
+			);
+			try {
+				await this.setFileOrder(wanted);
+			} catch (error) {
+				this.log(
+					`Failed to put the play order right: ${error.message}`,
+					LOG_CLASSES.WARNING,
+				);
+			}
 		}
 	}
 
@@ -4598,7 +4814,7 @@ class FileManager {
 			return;
 		}
 
-		const newFile = this.state.hasFileName(fileName);
+		const newFile = this.newestFileNamed(fileName);
 		if (!newFile) {
 			this.log(
 				`${fileName} isn't in the file list; play order left as the device set it.`,
@@ -4638,21 +4854,6 @@ class FileManager {
 				LOG_CLASSES.WARNING,
 			);
 		}
-	}
-
-	/**
-	 * Wait until the named file appears in the file list state, or timeout.
-	 * Used after an overwrite to check the restored settings in the
-	 * refreshed list (the restore itself uses the file's old cluster).
-	 * @param {string} fileName
-	 * @param {number} timeoutMs
-	 * @returns {Promise<Object|null>} File object or null on timeout
-	 */
-	async waitForFileByName(fileName, timeoutMs = TIMEOUTS.FILE_LIST) {
-		return this.state.waitForFiles(
-			() => this.state.hasFileName(fileName),
-			timeoutMs,
-		);
 	}
 
 	/**

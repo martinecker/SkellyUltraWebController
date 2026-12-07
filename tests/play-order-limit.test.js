@@ -182,6 +182,7 @@ function deviceWithTenEnabled({
 }) {
 	const names = range(10).map((i) => `f${i}.mp3`);
 	let uploaded = false;
+	let deleted = null; // the serial deleted
 	const env = setup({
 		replies: {
 			// The device leaves a full order alone, for a new file too
@@ -189,7 +190,8 @@ function deviceWithTenEnabled({
 				noOrder ? null : orderReply(range(10)),
 			[COMMANDS.QUERY_FILE_LIST]: () => {
 				if (noList) return null;
-				const all = [...names, ...before, ...(uploaded ? added : [])];
+				const kept = [...names, ...before].filter((_, i) => deleted !== i + 1);
+				const all = [...kept, ...(uploaded ? added : [])];
 				return all.map((name, i) =>
 					fileInfo({
 						serial: i + 1,
@@ -199,8 +201,13 @@ function deviceWithTenEnabled({
 					}),
 				);
 			},
-			// The "file count" byte isn't the number of files: it plays no part
-			[COMMANDS.QUERY_CAPACITY]: `BBD2${intToHex(100000, 4)}${intToHex(84, 1)}00`,
+			// The settings record count isn't the number of files: it only
+			// limits uploads, at 30
+			[COMMANDS.QUERY_CAPACITY]: `BBD2${intToHex(100000, 4)}${intToHex(25, 1)}00`,
+			[COMMANDS.DELETE_FILE]: (hex) => {
+				deleted = parseInt(hex.slice(4, 8), 16);
+				return "BBC700";
+			},
 			[COMMANDS.START_SEND_DATA]: "BBC00000000000",
 			[COMMANDS.END_SEND_DATA]: "BBC200",
 			[COMMANDS.CONFIRM_FILE]: () => {
@@ -244,10 +251,11 @@ test("a new file with 10 enabled goes first and the last one is disabled", async
 	assert.ok(logs.some((line) => line.includes("f10.mp3 was disabled")));
 });
 
-test("an overwrite of a file the list didn't show leaves a full order", async () => {
-	// The device's own list has the file: it's an overwrite
+test("a replace of a file the list didn't show leaves a full order", async () => {
+	// The device's own list has the file: it's replaced
 	const { state, connection, fileManager } = deviceWithTenEnabled({
 		before: ["hidden.mp3"],
+		added: ["hidden.mp3"],
 	});
 	await upload(state, fileManager, "hidden.mp3");
 	assert.deepEqual(orderFrames(connection), []);

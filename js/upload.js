@@ -8,6 +8,7 @@
 import {
 	COMMANDS,
 	LOG_CLASSES,
+	MAX_SETTINGS_RECORDS,
 	RESPONSES,
 	TIMEOUTS,
 	TRANSFER_CONFIG,
@@ -202,11 +203,17 @@ export class Uploader {
 
 	/**
 	 * Throw if the device has no room for a file of this size, like the app
-	 * (D2 before C0). If the device doesn't answer, the upload goes ahead.
+	 * (D2 before C0): it needs free space for the file and a free settings
+	 * record (fewer than MAX_SETTINGS_RECORDS). If the device doesn't answer,
+	 * the upload goes ahead.
 	 * @param {number} size - File size in bytes
+	 * @param {Object} [options]
+	 * @param {boolean} [options.replacing=false] - A file the caller deletes
+	 *   before the upload frees a record. Its space isn't counted, since the
+	 *   device doesn't report a file's size.
 	 * @returns {Promise<void>}
 	 */
-	async checkFreeSpace(size) {
+	async checkFreeSpace(size, { replacing = false } = {}) {
 		let reply;
 		try {
 			reply = await sendAndWait(
@@ -223,6 +230,12 @@ export class Uploader {
 			return;
 		}
 		const freeKB = parseInt(reply.slice(4, 12), 16);
+		const records = parseInt(reply.slice(12, 14), 16);
+		if (records - (replacing ? 1 : 0) >= MAX_SETTINGS_RECORDS) {
+			throw new Error(
+				`The device holds ${records} file settings records and takes no new file at ${MAX_SETTINGS_RECORDS} or more. Delete files, or format the device, to make room.`,
+			);
+		}
 		// The app divides by 1000. If the device's KB are 1024 bytes, that
 		// overestimates a little, which is safe.
 		const neededKB = Math.ceil(size / 1000);
