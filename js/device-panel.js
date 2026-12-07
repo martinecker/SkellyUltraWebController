@@ -36,6 +36,8 @@ export class DevicePanel {
 		this.shownLiveName = null;
 		// Firmware version the untested-firmware warning was shown for
 		this._warnedFwVersion = null;
+		// The open format dialog's answer, while it is open
+		this._formatQuestion = null;
 	}
 
 	/**
@@ -108,6 +110,11 @@ export class DevicePanel {
 			}
 			const tag = $("#tag")?.value || COMMANDS.QUERY_DEVICE_PARAMS;
 			const payload = $("#payload")?.value || "";
+			if (tag.toUpperCase() === COMMANDS.FORMAT_DEVICE) {
+				// Erases the device: ask first, as the Format button does
+				await this.formatDevice(payload);
+				return;
+			}
 			await trySend(this.log, "Raw command", async () => {
 				await this.connection.send(buildCommand(tag, payload));
 				this.log(
@@ -182,11 +189,83 @@ export class DevicePanel {
 			});
 		}
 
+		$("#btnFormat")?.addEventListener("click", () => this.formatDevice());
+
 		// Device name input: at most MAX_LIVE_NAME_LENGTH (without "(Live)")
 		$("#deviceNameInput")?.setAttribute(
 			"maxlength",
 			String(MAX_LIVE_NAME_LENGTH),
 		);
+	}
+
+	/**
+	 * Ask in the format dialog whether to format the device
+	 * @returns {Promise<boolean>} true once Format is pressed; false on
+	 *   Cancel or Escape
+	 */
+	confirmFormat() {
+		const modal = $("#formatModal");
+		if (!modal) return Promise.resolve(false);
+		// Already asking: the open dialog's answer
+		if (this._formatQuestion) return this._formatQuestion;
+		this._formatQuestion = new Promise((resolve) => {
+			const confirm = $("#formatConfirm");
+			const cancel = $("#formatCancel");
+			const close = (answer) => {
+				confirm?.removeEventListener("click", onConfirm);
+				cancel?.removeEventListener("click", onCancel);
+				hideModal(modal);
+				this._formatQuestion = null;
+				resolve(answer);
+			};
+			const onConfirm = () => close(true);
+			const onCancel = () => close(false);
+			confirm?.addEventListener("click", onConfirm);
+			cancel?.addEventListener("click", onCancel);
+			showModal(modal, onCancel);
+		});
+		return this._formatQuestion;
+	}
+
+	/**
+	 * Format the device (C8) once the user confirms it in the format dialog.
+	 * The reply (BBC8) is handled by the parser.
+	 * @param {string} [payload="00"] - C8's payload (the raw command's)
+	 * @returns {Promise<void>}
+	 */
+	async formatDevice(payload = "00") {
+		// Checked again after the dialog: it may have stayed open meanwhile
+		const blocked = () => {
+			if (!this.connection.isConnected()) {
+				this.log("Not connected", LOG_CLASSES.WARNING);
+				return true;
+			}
+			if (this.state.transfer.inProgress) {
+				this.log(
+					"A file transfer is running; format once it has finished.",
+					LOG_CLASSES.WARNING,
+				);
+				return true;
+			}
+			return false;
+		};
+		if (blocked()) return;
+		// The dialog is open already: its answer counts
+		if (this._formatQuestion) return;
+		if (!(await this.confirmFormat())) {
+			this.log("Format cancelled");
+			return;
+		}
+		if (blocked()) return;
+		await trySend(this.log, "Format", async () => {
+			await this.connection.send(
+				buildCommand(COMMANDS.FORMAT_DEVICE, payload || "00"),
+			);
+			this.log(
+				"Format sent (C8); waiting for the device...",
+				LOG_CLASSES.WARNING,
+			);
+		});
 	}
 
 	/**

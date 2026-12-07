@@ -415,6 +415,24 @@
   </div>
 </div>
 
+<!-- Format confirmation modal -->
+<div id="formatModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="formatTitle">
+  <div class="modal-panel" style="max-width:480px;">
+    <h3 id="formatTitle">⚠️ Format the Device?</h3>
+    <p>Formatting erases the device's storage, like the factory reset in the phone app:</p>
+    <ul>
+      <li>Every file you uploaded is deleted, with its movement, eye and light settings. The sounds the device came with normally stay.</li>
+      <li>The Bluetooth names go back to their defaults.</li>
+      <li>The device goes into <strong>show mode</strong> and plays its demo. To leave it, press and hold the mode button on the device for 7–10 seconds.</li>
+    </ul>
+    <p>This can't be undone.</p>
+    <div class="modal-actions">
+      <button type="button" id="formatCancel" class="btn">Cancel</button>
+      <button type="button" id="formatConfirm" class="btn danger">Format</button>
+    </div>
+  </div>
+</div>
+
 <!-- Device type change confirmation modal -->
 <div id="deviceTypeChangeModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="deviceTypeChangeTitle">
   <div class="modal-panel" style="background:#101318;border-color:#273449;color:#e5e7eb;max-width:480px;">
@@ -768,6 +786,10 @@
             <input id="pinInput" type="text" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="0000" style="width:80px; text-align:center; font-family:monospace;" />
             <button type="button" class="btn" id="btnSetPin">Set PIN</button>
           </div>
+          <div class="compact-row">
+            <label>Storage</label>
+            <button type="button" class="btn danger" id="btnFormat">Format…</button>
+          </div>
         </div>
 
         <!-- Raw Command (advanced) -->
@@ -800,6 +822,7 @@
             <option value="AAC4">AAC4 (Cancel Data Transfer)</option>
             <option value="AAC6">AAC6 (Play/Pause File)</option>
             <option value="AAC7">AAC7 (Delete File)</option>
+            <option value="AAC8">AAC8 (Format Device; asks first)</option>
             <option value="AAC9">AAC9 (Set File Order)</option>
             <option value="AACA">AACA (Set Movement Action)</option>
             <option value="AACD">AACD (Set Jaw Data)</option>

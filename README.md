@@ -68,6 +68,7 @@ This project also has a [REST Server](https://github.com/martinecker/SkellyUltra
 - **Web Bluetooth Connection**: No drivers or apps required—connect directly from Chrome, Edge, or compatible browsers
 - **Device Information**: View firmware version, Bluetooth name, and device parameters
 - **Query Commands**: Access advanced device queries for troubleshooting
+- **Format**: Erase the uploaded files (after a confirmation). Afterwards the device is in show mode: hold its mode button for 7–10 seconds to leave it
 - **Connection Status**: Visual indicators for connection state and signal strength
 
 ### 🔧 Advanced Features

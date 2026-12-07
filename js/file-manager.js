@@ -88,6 +88,31 @@ export class FileManager {
 	}
 
 	/**
+	 * After a format: read the file list, the device parameters (show mode)
+	 * and the Bluetooth name again, all of which the format changed. While a
+	 * transfer runs, the list is left alone (the upload relies on it).
+	 * @returns {Promise<void>}
+	 */
+	async readAfterFormat() {
+		if (!this.state.transfer.inProgress) this.refreshFileList();
+		try {
+			// Give the device a moment between queries
+			for (const tag of [
+				COMMANDS.QUERY_DEVICE_PARAMS,
+				COMMANDS.QUERY_LIVE_NAME,
+			]) {
+				this.connection.pause(50);
+				await this.connection.send(buildCommand(tag));
+			}
+		} catch (error) {
+			this.log(
+				`Couldn't read the device after the format: ${error.message}`,
+				LOG_CLASSES.WARNING,
+			);
+		}
+	}
+
+	/**
 	 * Start fetching file list from device
 	 * @returns {Promise<void>}
 	 */

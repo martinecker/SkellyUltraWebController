@@ -406,12 +406,18 @@ export class ProtocolParser {
 	}
 
 	/**
-	 * Parse format ACK (BBC8)
+	 * Parse format ACK (BBC8). After a format the file list, show mode and
+	 * name are read again; the device is in show mode then.
 	 */
 	parseFormatAck(hex) {
 		const failed = parseInt(hex.slice(4, 6), 16);
 		if (failed === 0) {
 			this.log("Format done ✔");
+			this.log(
+				"The device is in show mode now: press and hold its mode button for 7–10 seconds to leave it.",
+				LOG_CLASSES.WARNING,
+			);
+			this.fileManager.readAfterFormat();
 		} else {
 			this.log(`Format failed (result=${failed})`, LOG_CLASSES.WARNING);
 		}
