@@ -122,6 +122,8 @@ export class FileTable {
 			startTime: null,
 			timerInterval: null,
 		};
+		// The play order the table last showed (see orderKey)
+		this.lastOrderKey = null;
 	}
 
 	/**
@@ -131,8 +133,27 @@ export class FileTable {
 		this.initializeListControls();
 		this.initializeTableHandlers();
 		this.initializeDragAndDrop();
-		// The device reports its play order (and its length) as device state
-		this.state.subscribe("device", () => this.renderOrderWarning());
+		// The device reports its play order (and its length) as device state.
+		// A new order changes the checkboxes and row order, so it re-renders the
+		// table; other device updates (capacity, volume, ...) only the warning.
+		this.state.subscribe("device", () => {
+			const key = this.orderKey();
+			if (key === this.lastOrderKey) {
+				this.renderOrderWarning();
+				return;
+			}
+			this.lastOrderKey = key;
+			this.render();
+		});
+	}
+
+	/**
+	 * What the table shows of the device's play order, to spot a change
+	 * @returns {string}
+	 */
+	orderKey() {
+		const { order, orderLength } = this.state.device;
+		return `${(order ?? []).join(",")}|${orderLength ?? ""}`;
 	}
 
 	/**
@@ -594,6 +615,7 @@ export class FileTable {
 
 		// Play order from device state (serials, first to last)
 		const fileOrder = this.state.device.order ?? [];
+		this.lastOrderKey = this.orderKey();
 
 		// Sort files: enabled (in order) first by order position, disabled (not in order) last by serial
 		const files = Array.from(this.state.files.items.values())
