@@ -2,7 +2,7 @@
  * Skelly Ultra - Bundled Version
  * All modules combined into a single file for file:// protocol compatibility
  * 
- * Generated: 2026-12-18T00:31:30.930935
+ * Generated: 2026-12-20T17:57:06.568249
  * 
  * This is an automatically generated file.
  * To modify, edit the source modules in js/ and app-modular.js, 
@@ -436,11 +436,13 @@ const TRANSFER_CONFIG = {
 	MAX_LOSSES: 10, // the app gives up after 10 loss reports
 	MAX_FAILED_ENDS: 3, // failed BBC2s before the attempt counts as failed
 	MAX_ATTEMPTS: 3,
-	// Device silently drops the upload (transfer/confirm still ack with
-	// failed=0, but the file never appears in the file list) if the filename
-	// exceeds this — confirmed empirically: 33 chars works, 34 chars fails.
+	// Longest device filename, .mp3 included. The device drops an upload over
+	// 33 characters, and with several names of 31-33 characters on the device
+	// it mixes up their settings records (files share another file's settings
+	// and every upload or play-order write leaks records). 30 is what the
+	// official app can produce at most and tested clean.
 	// Keep in sync with the #fileName input's maxlength attribute in index.html.
-	MAX_FILENAME_LENGTH: 33,
+	MAX_FILENAME_LENGTH: 30,
 };
 
 // Delay between per-file setting commands in "Apply All" - AAF4/AACA/etc. are
